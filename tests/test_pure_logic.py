@@ -2975,10 +2975,14 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
                 "_AUTO_RESTART_ADOPT_TIMEOUT_SECONDS",
                 "_AUTO_RESTART_API_TIMEOUT_SECONDS",
                 "_AUTO_RESTART_DETECT_GRACE_SECONDS",
-                "_AUTO_RESTART_PROBE_SECONDS")
+                "_AUTO_RESTART_PROBE_SECONDS",
+                "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS")
 
     def setUp(self):
         self._saved = {k: getattr(gc, k) for k in self._GLOBALS}
+        # Shorter than the loop's 1 s poll, so an enabled form seen on two
+        # polls in a row has been held; the tests of the hold set their own.
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 0.5
         gc.GATEWAY_PROC = None
         gc.CURRENT_APP = None
         gc._command_server_app = None
@@ -3278,8 +3282,8 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
                       "\n".join(logs.output))
 
     def test_ready_fields_get_a_second_look_before_typing(self):
-        # One "ready" right after the window appears may be the moment
-        # before Gateway starts its own login; the port opening next means it did.
+        # "ready" right after the window appears may be the moment before
+        # Gateway starts its own login; the port opening next means it did.
         gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 10
         stack = self._adopting(texts={"Username", "Password"},
                                login_state="ready")
@@ -3298,6 +3302,176 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         mocks["_redrive_login"].assert_called_once()
         self.assertEqual(mocks["agent_login_state"].call_count, 2)
         self.assertIn("session was not preserved", "\n".join(logs.output))
+
+    # Issue #102: Gateway can show the form enabled for a few seconds on
+    # its way to logging in with its saved session. Two polls a second
+    # apart both landed in that gap, inside the reset window: the
+    # controller slept 480 s, typed a login into a Gateway that had been
+    # serving the API for eight minutes, found no form, and took it down.
+
+    def test_shipped_hold_outlasts_the_gap_seen_in_issue_102(self):
+        # 3.4 s between "restoring session token" and Gateway's own login
+        # in the reporter's launcher.log; the port opened seconds later.
+        hold = self._saved["_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS"]
+        self.assertGreaterEqual(hold, 10)
+        self.assertLess(hold, self._saved["_AUTO_RESTART_API_TIMEOUT_SECONDS"])
+
+    def test_enabled_form_is_not_typed_into_while_the_hold_runs(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 10
+        stack = self._adopting(texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        stack.append(patch.object(gc, "_apply_maintenance_recovery_delay"))
+        # Enabled on three polls in a row, then Gateway's own login is in.
+        self._sequence(stack, "is_api_port_open", [False, False, False, True])
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+        mocks["_apply_maintenance_recovery_delay"].assert_not_called()
+        mocks["signal_ready"].assert_called_once()
+        text = "\n".join(logs.output)
+        self.assertIn("status=adopted", text)
+        self.assertIn("session preserved", text)
+        self.assertNotIn("session was not preserved", text)
+
+    def test_form_enabled_for_the_whole_hold_is_driven(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 2.5
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready")
+        t0 = time.monotonic()
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_called_once()
+        self.assertGreaterEqual(time.monotonic() - t0, 2.5)
+        self.assertGreaterEqual(mocks["agent_login_state"].call_count, 3)
+
+    def test_hold_starts_over_when_the_form_goes_away(self):
+        # Enabled, gone, enabled again: the second showing gets its own
+        # hold, not what is left of the first.
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 1.5
+        form = ({"Username", "Password"}, set())
+        stack = self._adopting(port_open=False, login_state="ready")
+        self._sequence(stack, "agent_list", [form, form, (set(), set()), form])
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_called_once()
+        # Polls 1-2 start a hold, poll 3 has no form, polls 4-6 run a new one.
+        self.assertGreaterEqual(mocks["agent_list"].call_count, 6)
+
+    def _after_the_delay(self, stack, name, value):
+        """Make one collaborator answer ``value`` from the moment the
+        maintenance delay has been sat out."""
+        idx = next(i for i, p in enumerate(stack) if p.attribute == name)
+        before = stack[idx].kwargs["return_value"]
+        state = {"done": False}
+        stack[idx] = patch.object(
+            gc, name,
+            side_effect=lambda *a, **k: value if state["done"] else before)
+        stack.append(patch.object(
+            gc, "_apply_maintenance_recovery_delay",
+            side_effect=lambda *a, **k: state.update(done=True)))
+        return stack
+
+    def test_port_open_after_the_maintenance_delay_is_adopted(self):
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        self._after_the_delay(stack, "is_api_port_open", True)
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_apply_maintenance_recovery_delay"].assert_called_once()
+        mocks["_redrive_login"].assert_not_called()
+        mocks["signal_ready"].assert_called_once()
+        self.assertIsInstance(gc.GATEWAY_PROC, gc._AdoptedProcess)
+        text = "\n".join(logs.output)
+        self.assertIn("status=adopted", text)
+        self.assertNotIn("status=failed_login", text)
+
+    def test_port_open_after_the_delay_is_adopted_on_an_older_agent(self):
+        # No LOGIN_STATE answer: no hold, but the look after the delay
+        # still comes before any typing.
+        stack = self._adopting(port_open=False, texts={"Username"},
+                               login_state=None, maintenance=True)
+        self._after_the_delay(stack, "is_api_port_open", True)
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+
+    def test_form_still_enabled_after_the_delay_is_driven_once(self):
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        stack.append(patch.object(gc, "_apply_maintenance_recovery_delay"))
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        # One delay, one login, and the reason logged once.
+        mocks["_apply_maintenance_recovery_delay"].assert_called_once()
+        mocks["_redrive_login"].assert_called_once()
+        self.assertEqual(
+            "\n".join(logs.output).count("session was not preserved"), 1)
+
+    def test_own_login_under_way_after_the_delay_is_waited_for(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 3
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        self._after_the_delay(stack, "agent_login_state", "busy")
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        mocks["_redrive_login"].assert_not_called()
+        text = "\n".join(logs.output)
+        self.assertIn("status=failed_api_timeout", text)
+        self.assertIn("3s of the maintenance delay while Gateway was "
+                      "logging in with its saved session", text)
+
+    def test_saved_session_dialog_after_the_delay_starts_gateway_again(self):
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        self._after_the_delay(stack, "_saved_session_refused_dialog",
+                              "Login failed")
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        mocks["_redrive_login"].assert_not_called()
+        self.assertIn("status=session_expired", "\n".join(logs.output))
+
+    def test_wait_after_the_delay_gets_a_full_timeout(self):
+        # The delay is far longer than the adoption timeout; the look
+        # afterwards must not find its deadline already spent.
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 2
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", maintenance=True)
+        self._after_the_delay(stack, "agent_login_state", "busy")
+        delay = next(p for p in stack
+                     if p.attribute == "_apply_maintenance_recovery_delay")
+        mark = delay.kwargs["side_effect"]
+        clock = {"skew": 0.0}
+        real = time.monotonic
+
+        def sat_out(*a, **k):
+            clock["skew"] += 480
+            mark()
+        stack[stack.index(delay)] = patch.object(
+            gc, "_apply_maintenance_recovery_delay", side_effect=sat_out)
+        polls_after = []
+        idx = next(i for i, p in enumerate(stack)
+                   if p.attribute == "agent_login_state")
+        answer = stack[idx].kwargs["side_effect"]
+
+        def state(*a, **k):
+            if clock["skew"]:
+                polls_after.append(1)
+            return answer()
+        stack[idx] = patch.object(gc, "agent_login_state", side_effect=state)
+        with patch.object(gc.time, "monotonic",
+                          side_effect=lambda: real() + clock["skew"]):
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        mocks["_redrive_login"].assert_not_called()
+        self.assertGreaterEqual(len(polls_after), 2)
 
     def test_no_answer_on_login_state_keeps_the_old_behaviour(self):
         # An agent without LOGIN_STATE (or no reply) must not stall

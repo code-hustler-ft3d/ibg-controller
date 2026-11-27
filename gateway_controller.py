@@ -4047,6 +4047,15 @@ _AUTO_RESTART_DETECT_GRACE_SECONDS = 5
 # or a login dialog (session not preserved, e.g. IBKR's weekly full
 # re-authentication) before falling back to a relaunch.
 _AUTO_RESTART_API_TIMEOUT_SECONDS = 180
+# After adoption, how long the login form must stay enabled, with the API
+# port closed, before the controller types into it. Gateway can show the
+# form enabled for a few seconds on its way to logging in with the session
+# it saved: issue #102's launcher.log has 3.4 s between "restoring session
+# token" and the start of that login, which passed 0.7 s later.
+# A login typed in that gap replaces a session that was carrying over.
+# When the session really is gone the form stays enabled, and the only
+# cost is this many seconds before the login.
+_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 15
 # Exit status reported by _AdoptedProcess for a JVM the controller did
 # not spawn: waitpid() only works on children, so the real code is not
 # observable. Deliberately not an int so it can never be mistaken for a
@@ -4538,7 +4547,9 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
         last_status = time.monotonic()
         died = False
         own_login_seen = False
-        ready_polls = 0
+        ready_since = None
+        drained = False
+        last_said = None
         while time.monotonic() < deadline:
             if GATEWAY_PROC.poll() is not None:
                 died = True
@@ -4571,28 +4582,47 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                              "session it saved before restarting (its login "
                              "fields are greyed out); waiting for it")
                     own_login_seen = True
-                ready_polls = 0
-            elif state == "ready" and ready_polls == 0:
-                # Gateway may start that login a moment after showing the
-                # window, so look once more before treating it as waiting
-                # for us.
-                ready_polls = 1
+                ready_since = None
+            elif state == "ready" and (
+                    ready_since is None
+                    or time.monotonic() - ready_since
+                    < _AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS):
+                # Gateway can show the form enabled for a few seconds
+                # before it starts that login, and the API port opens a
+                # few seconds after it (issue #102). The form counts as
+                # waiting for us only once it has stayed enabled, with
+                # the port closed, for the whole hold.
+                if ready_since is None:
+                    ready_since = time.monotonic()
             elif login_window:
                 if own_login_seen:
-                    log.info("AUTORESTART: Gateway's own login with its saved "
-                             "session didn't complete and the login fields "
-                             "are enabled again; re-driving login")
+                    said = ("AUTORESTART: Gateway's own login with its saved "
+                            "session didn't complete and the login fields "
+                            "are enabled again; re-driving login")
                 else:
-                    log.info("AUTORESTART: login dialog on the self-restarted "
-                             "Gateway — the session was not preserved (e.g. "
-                             "IBKR's weekly full re-authentication); "
-                             "re-driving login")
+                    said = ("AUTORESTART: login dialog on the self-restarted "
+                            "Gateway — the session was not preserved (e.g. "
+                            "IBKR's weekly full re-authentication); "
+                            "re-driving login")
+                if said != last_said:  # once, not again after the delay
+                    log.info(said)
+                    last_said = said
                 # AUTO_RESTART_TIME commonly sits inside IBKR's nightly
                 # maintenance window. Adoption itself needs no auth, but
                 # this branch does, so the v0.5.10 drain guard applies.
-                if _is_ibkr_maintenance_window():
+                if not drained and _is_ibkr_maintenance_window():
                     _apply_maintenance_recovery_delay(
                         "self-restarted Gateway needs a full re-login")
+                    # Minutes have passed. Look at Gateway again before
+                    # typing: an open API port is adopted, the saved-session
+                    # dialog starts a fresh Gateway, and a login Gateway
+                    # began on its own is waited for (issue #102: the port
+                    # had opened during the delay, and the login that
+                    # followed found no form and took Gateway down).
+                    drained = True
+                    deadline = (time.monotonic()
+                                + _AUTO_RESTART_API_TIMEOUT_SECONDS)
+                    continue
                 if _redrive_login(new_app):
                     _alert(log.info, "adopted", new_pid,
                            "session not preserved; full login re-driven on the "
@@ -4608,7 +4638,7 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                        "controller-driven relaunch")
                 return False
             else:
-                ready_polls = 0
+                ready_since = None
             # Same opportunistic disclaimer handling as wait_for_api_port.
             for btn in SAFE_DISMISS_BUTTONS:
                 if btn in buttons:
@@ -4633,14 +4663,15 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                    "adopted Gateway JVM exited before its API port opened; "
                    "falling back to a controller-driven relaunch")
             return False
+        since = "the maintenance delay" if drained else "adoption"
         if own_login_seen:
             why = (f"API port {api_port} did not open within "
-                   f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of adoption while "
+                   f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of {since} while "
                    "Gateway was logging in with its saved session; falling "
                    "back to a controller-driven relaunch")
         else:
             why = (f"API port {api_port} did not open within "
-                   f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of adoption and no "
+                   f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of {since} and no "
                    "login dialog appeared; falling back to a "
                    "controller-driven relaunch")
         _alert(log.warning, "failed_api_timeout", new_pid, why)

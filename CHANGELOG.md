@@ -4,6 +4,34 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- With `AUTO_RESTART_TIME` inside IBKR's reset window, the controller
+  could take down a Gateway that had kept its session across the
+  restart, and log in again (issue #102). Gateway can show its login
+  form enabled for a few seconds on its way to logging in with the
+  session it saved. The controller looked at the form twice, a second
+  apart, took it as waiting for credentials, and sat out
+  `CCP_MAINTENANCE_RECOVERY_DELAY_SECONDS` (480 s) before a login. By
+  then Gateway had logged itself in and was serving the API. The
+  controller did not look again: it waited two minutes for a login form,
+  logged `ALERT_AUTO_RESTART status=failed_login`, stopped that Gateway
+  and started another, with a full login and second factor. Two changes:
+  - The form now has to stay enabled, with the API port closed, for 15 s
+    before the controller types into it. The API port opening in that
+    time ends in `status=adopted` with the session preserved, as on any
+    other night.
+  - After the maintenance delay the controller looks at Gateway again
+    before typing. An open API port is `status=adopted`; a login Gateway
+    has started on its own is waited for; the saved-session dialog is
+    `status=session_expired`. Only a form that is still enabled gets a
+    login.
+
+  When the session really is gone, the login starts 15 s later than
+  before.
+
 ## [0.19.0] - 2026-11-25
 
 ### Changed

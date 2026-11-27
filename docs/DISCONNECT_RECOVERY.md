@@ -397,6 +397,11 @@ once per night per mode is the expected signal.
   (`AUTORESTART: Gateway is logging in with the session it saved before
   restarting ...`, v0.16.3) and the API port opening ends in
   `status=adopted`.
+- The login window can also show with the fields enabled for a few
+  seconds before Gateway starts that login. The controller types into
+  it only after the fields have stayed enabled, with the API port
+  closed, for 15 s; the port opening first ends in `status=adopted`
+  (v0.19.1).
 - On the night of IBKR's weekly full re-authentication the session is
   *not* preserved, and neither is one that ended before the restart
   (Gateway lost its connection and was left at "Re-login is required",
