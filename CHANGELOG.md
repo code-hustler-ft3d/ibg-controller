@@ -8,20 +8,48 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **A self-restarted Gateway that logged in with its saved session is no
-  longer torn down (#102).** Gateway can show its login form as ready
-  for a moment before it logs in with the session it saved. The
-  controller then took the session as lost and re-drove the login.
-  Inside IBKR's reset window it first waited
-  `CCP_MAINTENANCE_RECOVERY_DELAY_SECONDS`, during which Gateway was
-  logged in and serving; the re-drive then found no login form, logged
-  `status=failed_login` and tore that Gateway down for a full login with
-  second factor, about 9 minutes without the API. Now an open API port
-  decides: the controller checks it before re-driving the login, and
-  after a re-driven login fails it keeps checking for
-  30 s before falling back to a relaunch. Either way the line is
-  `ALERT_AUTO_RESTART status=adopted`, and its `reason` says the port
-  opened. Restarts that lose the session behave as before.
+- With `AUTO_RESTART_TIME` inside IBKR's reset window, the controller
+  could take down a Gateway that had kept its session across the
+  restart, and log in again (issue #102). Gateway can show its login
+  form enabled for a few seconds on its way to logging in with the
+  session it saved. The controller looked at the form twice, a second
+  apart, took it as waiting for credentials, and sat out
+  `CCP_MAINTENANCE_RECOVERY_DELAY_SECONDS` (480 s) before a login. By
+  then Gateway had logged itself in and was serving the API. The
+  controller did not look again: it waited two minutes for a login form,
+  logged `ALERT_AUTO_RESTART status=failed_login`, stopped that Gateway
+  and started another, with a full login and second factor. Four
+  changes:
+  - Gateway writes `Passed session token authentication` to its
+    `launcher.log` when IBKR accepts the session it saved. Once the
+    Gateway that just restarted has written that line, the controller
+    does not type a login however long the form shows: it logs
+    `AUTORESTART: Gateway's launcher.log says IBKR accepted the session
+    it saved before restarting` and waits for the API port, up to 180 s.
+    The three changes below are what applies when that line is not
+    there.
+  - The form now has to stay up and not greyed out, with the API port
+    closed, for 30 s before the controller types into it. The API port
+    opening in that time ends in `status=adopted` with the session
+    preserved, as on any other night. A look at the form that gets no
+    answer from Gateway counts as part of that wait, not as "waiting for
+    credentials".
+  - After the maintenance delay the controller looks at Gateway again
+    before typing. An open API port is `status=adopted`; a login Gateway
+    has started on its own is waited for; the saved-session dialog is
+    `status=session_expired`. Only a form that is still enabled gets a
+    login.
+  - When a login the controller typed on the restarted Gateway fails,
+    the controller watches the API port for 30 s before stopping that
+    Gateway. A port that opens means Gateway is logged in, and it is
+    kept: `status=adopted` with the reason `API port ... open after the
+    re-driven login failed`. This is the case outside the reset window,
+    where a login typed just ahead of Gateway's own finds the form gone
+    (#103, @alexandrxiong).
+
+  When the session really is gone, the login starts 30 s later than
+  before, and a login that fails reaches `status=failed_login` 30 s
+  later.
 
 ## [0.19.0] - 2026-11-25
 

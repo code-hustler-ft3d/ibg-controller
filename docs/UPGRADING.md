@@ -76,6 +76,23 @@ Only versions that need operator attention are listed. If a version
 isn't listed, it contained only additive changes that don't require
 anything from you.
 
+### v0.19.1
+
+- **`AUTO_RESTART_TIME` inside IBKR's reset window: a Gateway that kept
+  its session is no longer stopped and logged in again** (issue #102).
+  Nothing to do. If your logs show `ALERT_IBKR_MAINTENANCE_RECOVERY ...
+  reason="self-restarted Gateway needs a full re-login"` followed ten
+  minutes later by `ALERT_AUTO_RESTART status=failed_login`, with the
+  API reachable in between, that was this; those nights now end in
+  `status=adopted`. The controller now also reads Gateway's
+  `launcher.log` for the line saying IBKR accepted the saved session,
+  and does not type a login once it is there. When the session really
+  is gone, the login on the restarted Gateway starts 30 s later than
+  before, and `status=failed_login` comes 30 s after that login fails.
+  `status=adopted` has one new `reason`, `API port ... open after the
+  re-driven login failed`: Gateway logged in while a login from the
+  controller was failing, and is kept.
+
 ### v0.19.0
 
 - **The image is built from Ubuntu and IBKR's installer, not on

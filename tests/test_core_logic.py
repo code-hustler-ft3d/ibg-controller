@@ -503,6 +503,10 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
             patch.object(gc, "api_port_for_mode", lambda: self.api_port),
             patch.object(gc, "_AUTO_RESTART_ADOPT_TIMEOUT_SECONDS", 15),
             patch.object(gc, "_AUTO_RESTART_API_TIMEOUT_SECONDS", 15),
+            patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 2),
+            patch.object(gc, "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS", 1),
+            # No real launcher.log unless a test writes one.
+            patch.object(gc, "JTS_CONFIG_DIR", self.tmp.name),
             patch.object(gc, "_AUTO_RESTART_PROBE_SECONDS", 3),
             patch.object(gc, "_AUTO_RESTART_DETECT_GRACE_SECONDS", 1),
             patch.object(gc, "_is_ibkr_maintenance_window", lambda *a, **k: False),
@@ -660,6 +664,124 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
         self.assertEqual(gc.GATEWAY_PROC.pid, new.pid)
         self.assertIsNone(new.poll(), "adopted JVM was killed")
         self.assertTrue(os.path.exists(self.ready))
+
+    def test_enabled_form_ahead_of_gateways_own_login_is_not_typed_into(self):
+        # Issue #102: the replacement Gateway showed its login window with
+        # the fields enabled for a few seconds, then logged in with the
+        # session it saved and opened its API port. Two looks a second
+        # apart took the form as waiting for credentials; the login that
+        # followed found no form and the controller took Gateway down.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=4)
+        redrives = []
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 8), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]):
+            ok, relaunches, _ = self._recover()
+
+        self.assertTrue(ok)
+        self.assertEqual(redrives, [], "typed into a form Gateway was "
+                         "about to log in from on its own")
+        self.assertEqual(relaunches, 0, "tore down the self-restarted Gateway")
+        self.assertEqual(gc.GATEWAY_PROC.pid, new.pid)
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        self.assertTrue(os.path.exists(self.ready))
+
+    def test_port_that_opened_during_the_maintenance_delay_is_adopted(self):
+        # Issue #102, second half: the form was judged to be waiting for
+        # credentials inside IBKR's reset window, and Gateway logged itself
+        # in while the controller sat out the delay.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=4)
+        redrives, delays = [], []
+
+        def sit_out(reason):
+            delays.append(reason)
+            deadline = time.monotonic() + 15
+            while (not gc.is_api_port_open(self.api_port)
+                   and time.monotonic() < deadline):
+                time.sleep(0.2)
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 1), \
+             patch.object(gc, "_is_ibkr_maintenance_window",
+                          lambda *a, **k: True), \
+             patch.object(gc, "_apply_maintenance_recovery_delay",
+                          side_effect=sit_out), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]):
+            ok, relaunches, _ = self._recover()
+
+        self.assertEqual(len(delays), 1)
+        self.assertTrue(ok)
+        self.assertEqual(redrives, [], "typed a login into a Gateway that "
+                         "was already serving the API")
+        self.assertEqual(relaunches, 0, "tore down the self-restarted Gateway")
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        self.assertTrue(os.path.exists(self.ready))
+
+    def test_form_left_enabled_is_not_typed_into_once_the_log_says_accepted(self):
+        # Issue #102 with the form outlasting the hold: the login window
+        # stays up and enabled for six seconds (hold: one) while the port
+        # is closed, and Gateway's launcher.log already has the line that
+        # IBKR accepted the saved session.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=6)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S") + ".000"
+        with open(os.path.join(self.tmp.name, "launcher.log"), "w") as f:
+            f.write(f"{stamp} INFO  [AWT-EventQueue-0] - Running in "
+                    "auto-restart mode: restoring session token and session "
+                    "ID [userDirname=x]...\n"
+                    f"{stamp} INFO  [JTS-AuthDispatcherS2-18] - Passed session "
+                    "token authentication.\n")
+        redrives, delays = [], []
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 1), \
+             patch.object(gc, "_process_started_wall",
+                          side_effect=lambda pid: time.time() - 30), \
+             patch.object(gc, "_is_ibkr_maintenance_window",
+                          lambda *a, **k: True), \
+             patch.object(gc, "_apply_maintenance_recovery_delay",
+                          side_effect=lambda r: delays.append(r)), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]), \
+             self.assertLogs(gc.log, level="INFO") as logs:
+            ok, relaunches, elapsed = self._recover()
+
+        self.assertTrue(ok)
+        self.assertEqual((redrives, delays, relaunches), ([], [], 0))
+        self.assertGreater(elapsed, 4)
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        text = "\n".join(logs.output)
+        self.assertIn("launcher.log says IBKR accepted", text)
+        self.assertNotIn("session was not preserved", text)
+
+    def test_gateway_that_logs_in_after_a_failed_relogin_is_kept(self):
+        # Issue #102, outside the reset window: the form outlasted the
+        # hold, the re-driven login started as Gateway's own login took
+        # the form away, and the port opened a few seconds after the
+        # re-drive had given up.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=6)
+        redrives = []
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 1), \
+             patch.object(gc, "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS", 15), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]), \
+             self.assertLogs(gc.log, level="INFO") as logs:
+            ok, relaunches, _ = self._recover()
+
+        self.assertEqual(len(redrives), 1)
+        self.assertTrue(ok)
+        self.assertEqual(relaunches, 0, "tore down a Gateway that was "
+                         "serving the API")
+        self.assertEqual(gc.GATEWAY_PROC.pid, new.pid)
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        self.assertTrue(os.path.exists(self.ready))
+        text = "\n".join(logs.output)
+        self.assertIn("open after the re-driven login failed", text)
+        self.assertNotRegex(text, r"ALERT_AUTO_RESTART[^\n]*status=failed_")
 
     def test_login_window_waiting_for_credentials_is_still_driven(self):
         self._running_then_killed()
