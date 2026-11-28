@@ -504,6 +504,7 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
             patch.object(gc, "_AUTO_RESTART_ADOPT_TIMEOUT_SECONDS", 15),
             patch.object(gc, "_AUTO_RESTART_API_TIMEOUT_SECONDS", 15),
             patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 2),
+            patch.object(gc, "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS", 1),
             patch.object(gc, "_AUTO_RESTART_PROBE_SECONDS", 3),
             patch.object(gc, "_AUTO_RESTART_DETECT_GRACE_SECONDS", 1),
             patch.object(gc, "_is_ibkr_maintenance_window", lambda *a, **k: False),
@@ -716,6 +717,33 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
         self.assertEqual(relaunches, 0, "tore down the self-restarted Gateway")
         self.assertIsNone(new.poll(), "adopted JVM was killed")
         self.assertTrue(os.path.exists(self.ready))
+
+    def test_gateway_that_logs_in_after_a_failed_relogin_is_kept(self):
+        # Issue #102, outside the reset window: the form outlasted the
+        # hold, the re-driven login started as Gateway's own login took
+        # the form away, and the port opened a few seconds after the
+        # re-drive had given up.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=6)
+        redrives = []
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 1), \
+             patch.object(gc, "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS", 15), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]), \
+             self.assertLogs(gc.log, level="INFO") as logs:
+            ok, relaunches, _ = self._recover()
+
+        self.assertEqual(len(redrives), 1)
+        self.assertTrue(ok)
+        self.assertEqual(relaunches, 0, "tore down a Gateway that was "
+                         "serving the API")
+        self.assertEqual(gc.GATEWAY_PROC.pid, new.pid)
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        self.assertTrue(os.path.exists(self.ready))
+        text = "\n".join(logs.output)
+        self.assertIn("open after the re-driven login failed", text)
+        self.assertNotRegex(text, r"ALERT_AUTO_RESTART[^\n]*status=failed_")
 
     def test_login_window_waiting_for_credentials_is_still_driven(self):
         self._running_then_killed()

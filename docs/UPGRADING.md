@@ -85,7 +85,11 @@ anything from you.
   minutes later by `ALERT_AUTO_RESTART status=failed_login`, with the
   API reachable in between, that was this; those nights now end in
   `status=adopted`. When the session really is gone, the login on the
-  restarted Gateway starts 15 s later than before.
+  restarted Gateway starts 30 s later than before, and
+  `status=failed_login` comes 30 s after that login fails. `status=adopted`
+  has one new `reason`, `API port ... open after the re-driven login
+  failed`: Gateway logged in while a login from the controller was
+  failing, and is kept.
 
 ### v0.19.0
 

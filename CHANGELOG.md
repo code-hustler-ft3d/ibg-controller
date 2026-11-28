@@ -18,19 +18,30 @@ and the project follows [Semantic Versioning](https://semver.org/).
   then Gateway had logged itself in and was serving the API. The
   controller did not look again: it waited two minutes for a login form,
   logged `ALERT_AUTO_RESTART status=failed_login`, stopped that Gateway
-  and started another, with a full login and second factor. Two changes:
-  - The form now has to stay enabled, with the API port closed, for 15 s
-    before the controller types into it. The API port opening in that
-    time ends in `status=adopted` with the session preserved, as on any
-    other night.
+  and started another, with a full login and second factor. Three
+  changes:
+  - The form now has to stay up and not greyed out, with the API port
+    closed, for 30 s before the controller types into it. The API port
+    opening in that time ends in `status=adopted` with the session
+    preserved, as on any other night. A look at the form that gets no
+    answer from Gateway counts as part of that wait, not as "waiting for
+    credentials".
   - After the maintenance delay the controller looks at Gateway again
     before typing. An open API port is `status=adopted`; a login Gateway
     has started on its own is waited for; the saved-session dialog is
     `status=session_expired`. Only a form that is still enabled gets a
     login.
+  - When a login the controller typed on the restarted Gateway fails,
+    the controller watches the API port for 30 s before stopping that
+    Gateway. A port that opens means Gateway is logged in, and it is
+    kept: `status=adopted` with the reason `API port ... open after the
+    re-driven login failed`. This is the case outside the reset window,
+    where a login typed just ahead of Gateway's own finds the form gone
+    (#103, @alexandrxiong).
 
-  When the session really is gone, the login starts 15 s later than
-  before.
+  When the session really is gone, the login starts 30 s later than
+  before, and a login that fails reaches `status=failed_login` 30 s
+  later.
 
 ## [0.19.0] - 2026-11-25
 

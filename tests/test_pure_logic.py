@@ -2976,13 +2976,17 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
                 "_AUTO_RESTART_API_TIMEOUT_SECONDS",
                 "_AUTO_RESTART_DETECT_GRACE_SECONDS",
                 "_AUTO_RESTART_PROBE_SECONDS",
-                "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS")
+                "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS",
+                "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS")
 
     def setUp(self):
         self._saved = {k: getattr(gc, k) for k in self._GLOBALS}
         # Shorter than the loop's 1 s poll, so an enabled form seen on two
         # polls in a row has been held; the tests of the hold set their own.
         gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 0.5
+        # One look at the API port after a re-driven login fails; the tests
+        # of that wait set their own.
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 0
         gc.GATEWAY_PROC = None
         gc.CURRENT_APP = None
         gc._command_server_app = None
@@ -3310,10 +3314,11 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
     # serving the API for eight minutes, found no form, and took it down.
 
     def test_shipped_hold_outlasts_the_gap_seen_in_issue_102(self):
-        # 3.4 s between "restoring session token" and Gateway's own login
-        # in the reporter's launcher.log; the port opened seconds later.
+        # In the reporter's logs the API port opened at most 9 s after
+        # Gateway began restoring its session, and the form read as
+        # enabled somewhere inside those seconds.
         hold = self._saved["_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS"]
-        self.assertGreaterEqual(hold, 10)
+        self.assertGreaterEqual(hold, 20)
         self.assertLess(hold, self._saved["_AUTO_RESTART_API_TIMEOUT_SECONDS"])
 
     def test_enabled_form_is_not_typed_into_while_the_hold_runs(self):
@@ -3473,15 +3478,146 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         mocks["_redrive_login"].assert_not_called()
         self.assertGreaterEqual(len(polls_after), 2)
 
-    def test_no_answer_on_login_state_keeps_the_old_behaviour(self):
-        # An agent without LOGIN_STATE (or no reply) must not stall
-        # adoption: the login window is driven straight away, as before.
+    def test_no_answer_on_login_state_is_held_like_an_enabled_form(self):
+        # A Gateway busy logging itself in is the one most likely to miss
+        # the 3 s LOGIN_STATE is given. No answer is not "waiting for
+        # credentials": the form is held, and the port opening wins.
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 10
+        stack = self._adopting(texts={"Username"}, login_state=None)
+        self._sequence(stack, "is_api_port_open", [False, False, True])
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+        mocks["signal_ready"].assert_called_once()
+
+    def test_no_answer_mid_hold_does_not_cut_the_hold_short(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 10
+        stack = self._adopting(texts={"Username", "Password"})
+        self._sequence(stack, "agent_login_state", ["ready", None, "ready"])
+        self._sequence(stack, "is_api_port_open", [False, False, False, True])
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+
+    def test_no_answer_on_login_state_does_not_stall_adoption(self):
+        # An agent without LOGIN_STATE: the login window is still driven,
+        # once it has been up for the hold.
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 1.5
         stack = self._adopting(port_open=False, texts={"Username"},
                                login_state=None)
+        t0 = time.monotonic()
         result, mocks = self._run(stack)
         self.assertTrue(result)
         mocks["_redrive_login"].assert_called_once()
-        mocks["agent_login_state"].assert_called_once()
+        self.assertGreaterEqual(time.monotonic() - t0, 1.5)
+
+    # Issue #102, PR #103: a re-driven login that fails on a Gateway whose
+    # API port then opens. That Gateway is logged in; taking it down ends
+    # a working session to log in again.
+
+    def _failing_redrive_then(self, stack, port_values):
+        """Re-drive fails; from then on the API port answers
+        ``port_values`` in turn (the last one repeats)."""
+        state = {"failed": False}
+        values = list(port_values)
+        it = iter(values)
+        idx = next(i for i, p in enumerate(stack)
+                   if p.attribute == "is_api_port_open")
+        stack[idx] = patch.object(
+            gc, "is_api_port_open",
+            side_effect=lambda *a, **k: (next(it, values[-1])
+                                         if state["failed"] else False))
+        idx = next(i for i, p in enumerate(stack)
+                   if p.attribute == "_redrive_login")
+        stack[idx] = patch.object(
+            gc, "_redrive_login",
+            side_effect=lambda app: state.update(failed=True) or False)
+        return stack
+
+    def test_shipped_wait_after_a_failed_relogin_covers_the_port_opening(self):
+        # The reporter's preserved-session nights: port open about 13 s
+        # after adoption.
+        self.assertGreaterEqual(
+            self._saved["_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS"], 20)
+
+    def test_port_open_right_after_a_failed_relogin_keeps_the_gateway(self):
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready")
+        self._failing_redrive_then(stack, [True])
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_called_once()
+        mocks["signal_ready"].assert_called_once()
+        text = "\n".join(logs.output)
+        self.assertIn("status=adopted", text)
+        self.assertIn("open after the re-driven login failed", text)
+        self.assertNotIn("status=failed_login", text)
+
+    def test_port_opening_seconds_after_a_failed_relogin_keeps_the_gateway(self):
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 10
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready")
+        self._failing_redrive_then(stack, [False, False, True])
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["signal_ready"].assert_called_once()
+        self.assertNotIn("status=failed_login", "\n".join(logs.output))
+
+    def test_port_still_closed_after_the_wait_is_failed_login(self):
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 2
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready")
+        self._failing_redrive_then(stack, [False])
+        t0 = time.monotonic()
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        self.assertGreaterEqual(time.monotonic() - t0, 2)
+        mocks["signal_ready"].assert_not_called()
+        self.assertIn("status=failed_login", "\n".join(logs.output))
+        # Left as GATEWAY_PROC so the fallback takes it down.
+        self.assertIsInstance(gc.GATEWAY_PROC, gc._AdoptedProcess)
+
+    def test_gateway_that_exits_during_the_wait_is_failed_login(self):
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 30
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready")
+        self._failing_redrive_then(stack, [False])
+        alive = {"n": 0}
+        idx = next(i for i, p in enumerate(stack) if p.attribute == "_alive")
+
+        def still_alive(*a, **k):
+            # Alive through the loop and the re-drive, gone once the
+            # wait after it has taken its first look.
+            alive["n"] += 1
+            return alive["n"] <= 3
+        stack[idx] = patch.object(gc._AdoptedProcess, "_alive",
+                                  side_effect=still_alive)
+        t0 = time.monotonic()
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertIn("status=failed_login", "\n".join(logs.output))
+
+    def test_refused_session_dialog_after_a_failed_relogin_is_not_waited_on(self):
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 30
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 10
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", redrive=False)
+        self._sequence(stack, "_saved_session_refused_dialog",
+                       [None, None, "IBKR Gateway"])
+        t0 = time.monotonic()
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, _ = self._run(stack)
+        self.assertFalse(result)
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertIn("status=session_expired", "\n".join(logs.output))
 
     def test_login_state_not_asked_without_a_login_window(self):
         result, mocks = self._run(self._adopting(port_open=False))

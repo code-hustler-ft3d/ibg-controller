@@ -4047,15 +4047,21 @@ _AUTO_RESTART_DETECT_GRACE_SECONDS = 5
 # or a login dialog (session not preserved, e.g. IBKR's weekly full
 # re-authentication) before falling back to a relaunch.
 _AUTO_RESTART_API_TIMEOUT_SECONDS = 180
-# After adoption, how long the login form must stay enabled, with the API
-# port closed, before the controller types into it. Gateway can show the
-# form enabled for a few seconds on its way to logging in with the session
-# it saved: issue #102's launcher.log has 3.4 s between "restoring session
-# token" and the start of that login, which passed 0.7 s later.
-# A login typed in that gap replaces a session that was carrying over.
-# When the session really is gone the form stays enabled, and the only
-# cost is this many seconds before the login.
-_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 15
+# After adoption, how long a login form that is not greyed out must stay up,
+# with the API port closed, before the controller types into it. Gateway
+# can show the form enabled on its way to logging in with the session it
+# saved: in issue #102's logs the form read as enabled from the second
+# Gateway started that login to the second it passed, and the API port
+# opened some seconds after that, at most 9 s after Gateway began restoring
+# the session. A login typed in that gap replaces a session that was
+# carrying over. When the session really is gone the form stays enabled,
+# and the only cost is this many seconds before the login.
+_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 30
+# After a login re-driven on the adopted Gateway fails, how long to keep
+# looking at its API port before taking that Gateway down. A re-drive that
+# started just ahead of Gateway's own login finds the form gone and fails,
+# and the port opens seconds later (issue #102, PR #103).
+_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 30
 # Exit status reported by _AdoptedProcess for a JVM the controller did
 # not spawn: waitpid() only works on children, so the real code is not
 # observable. Deliberately not an int so it can never be mistaken for a
@@ -4417,6 +4423,20 @@ def _wait_for_self_restarted_agent(old_pid, timeout, exclude=(),
     return None
 
 
+def _wait_for_adopted_api_port(api_port):
+    """After a login re-driven on the adopted Gateway failed: True when
+    its API port opens within _AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS,
+    False when it stays closed or the JVM exits first."""
+    deadline = time.monotonic() + _AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS
+    while GATEWAY_PROC.poll() is None:
+        if is_api_port_open(api_port):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+    return False
+
+
 def _adopt_self_restarted_gateway(reason, *, exit_code=None):
     """Issue #23: if the JVM exit that triggered recovery was Gateway's
     own daily auto-restart, adopt the instance install4j is bringing up
@@ -4547,7 +4567,7 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
         last_status = time.monotonic()
         died = False
         own_login_seen = False
-        ready_since = None
+        form_since = None
         drained = False
         last_said = None
         while time.monotonic() < deadline:
@@ -4582,18 +4602,21 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                              "session it saved before restarting (its login "
                              "fields are greyed out); waiting for it")
                     own_login_seen = True
-                ready_since = None
-            elif state == "ready" and (
-                    ready_since is None
-                    or time.monotonic() - ready_since
+                form_since = None
+            elif login_window and (
+                    form_since is None
+                    or time.monotonic() - form_since
                     < _AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS):
                 # Gateway can show the form enabled for a few seconds
                 # before it starts that login, and the API port opens a
                 # few seconds after it (issue #102). The form counts as
-                # waiting for us only once it has stayed enabled, with
-                # the port closed, for the whole hold.
-                if ready_since is None:
-                    ready_since = time.monotonic()
+                # waiting for us only once it has stayed up and not
+                # greyed out, with the port closed, for the whole hold.
+                # A LOGIN_STATE that got no answer is held the same way:
+                # a Gateway busy logging itself in is the one most likely
+                # to miss the 3 s the question is given.
+                if form_since is None:
+                    form_since = time.monotonic()
             elif login_window:
                 if own_login_seen:
                     said = ("AUTORESTART: Gateway's own login with its saved "
@@ -4633,12 +4656,21 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                     _alert(log.info, "session_expired", new_pid,
                            _SESSION_EXPIRED_WHY)
                     return False
+                if _wait_for_adopted_api_port(api_port):
+                    # Whatever the re-drive ran into, this Gateway is
+                    # logged in and serving. Taking it down would end a
+                    # working session to log in again.
+                    _alert(log.info, "adopted", new_pid,
+                           f"API port {api_port} open after the re-driven "
+                           "login failed — Gateway is logged in and is kept")
+                    signal_ready()
+                    return True
                 _alert(log.warning, "failed_login", new_pid,
                        "login on the adopted Gateway failed; falling back to a "
                        "controller-driven relaunch")
                 return False
             else:
-                ready_since = None
+                form_since = None
             # Same opportunistic disclaimer handling as wait_for_api_port.
             for btn in SAFE_DISMISS_BUTTONS:
                 if btn in buttons:
