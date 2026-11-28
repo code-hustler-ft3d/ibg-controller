@@ -18,8 +18,16 @@ and the project follows [Semantic Versioning](https://semver.org/).
   then Gateway had logged itself in and was serving the API. The
   controller did not look again: it waited two minutes for a login form,
   logged `ALERT_AUTO_RESTART status=failed_login`, stopped that Gateway
-  and started another, with a full login and second factor. Three
+  and started another, with a full login and second factor. Four
   changes:
+  - Gateway writes `Passed session token authentication` to its
+    `launcher.log` when IBKR accepts the session it saved. Once the
+    Gateway that just restarted has written that line, the controller
+    does not type a login however long the form shows: it logs
+    `AUTORESTART: Gateway's launcher.log says IBKR accepted the session
+    it saved before restarting` and waits for the API port, up to 180 s.
+    The three changes below are what applies when that line is not
+    there.
   - The form now has to stay up and not greyed out, with the API port
     closed, for 30 s before the controller types into it. The API port
     opening in that time ends in `status=adopted` with the session

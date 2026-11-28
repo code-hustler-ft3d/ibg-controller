@@ -2964,6 +2964,133 @@ class TestAdoptedProcess(unittest.TestCase):
         self.assertIsNone(gc._proc_stat(2 ** 22 + 12345))
 
 
+class TestSavedSessionAcceptedSignal(unittest.TestCase):
+    """_saved_session_accepted_since: Gateway's launcher.log line saying
+    IBKR accepted the saved session, counted only when it was written by
+    the Gateway that just restarted."""
+
+    # The line as Gateway 10.50.1h wrote it on 2026-11-28.
+    LINE = ("{stamp} INFO  [JTS-AuthDispatcherS2-18] - "
+            "Passed session token authentication.")
+
+    @staticmethod
+    def _stamp(t):
+        from datetime import datetime
+        return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+
+    def _check(self, lines, started, raw=None):
+        with tempfile.TemporaryDirectory() as d:
+            if lines is not None or raw is not None:
+                with open(os.path.join(d, "launcher.log"), "w") as f:
+                    f.write(raw if raw is not None else "\n".join(lines) + "\n")
+            with patch.object(gc, "JTS_CONFIG_DIR", d):
+                return gc._saved_session_accepted_since(started)
+
+    def _line(self, t):
+        return self.LINE.format(stamp=self._stamp(t))
+
+    def test_line_written_after_the_restart_counts(self):
+        now = time.time()
+        noise = f"{self._stamp(now - 2)} INFO  [JTS-Login-14] - Authenticating"
+        later = f"{self._stamp(now)} INFO  [x] - Authentication completed."
+        self.assertTrue(self._check([noise, self._line(now - 1), later],
+                                    started=now - 3))
+
+    def test_line_from_an_earlier_restart_does_not(self):
+        now = time.time()
+        self.assertFalse(self._check([self._line(now - 86400)],
+                                     started=now - 3))
+        self.assertFalse(self._check([self._line(now - 10)], started=now - 3))
+
+    def test_earlier_and_current_restart_both_in_the_file(self):
+        now = time.time()
+        self.assertTrue(self._check(
+            [self._line(now - 86400), self._line(now - 1)], started=now - 3))
+
+    def test_restart_with_no_such_line_after_an_earlier_one_that_had_it(self):
+        now = time.time()
+        restoring = (f"{self._stamp(now - 2)} INFO  [AWT-EventQueue-0] - Running "
+                     "in auto-restart mode: restoring session token and "
+                     "session ID")
+        self.assertFalse(self._check([self._line(now - 86400), restoring],
+                                     started=now - 3))
+
+    def test_no_log_no_start_time_or_no_line(self):
+        now = time.time()
+        self.assertFalse(self._check(None, started=now - 3))
+        self.assertFalse(self._check([self._line(now - 1)], started=None))
+        self.assertFalse(self._check(["nothing of the kind"], started=now - 3))
+        self.assertFalse(self._check([], started=now - 3))
+
+    def test_stamp_that_cannot_be_read_does_not_count(self):
+        now = time.time()
+        self.assertFalse(self._check(
+            ["23:30:18.133 Passed session token authentication."],
+            started=now - 3))
+        self.assertFalse(self._check(
+            ["Passed session token authentication."], started=now - 3))
+
+    def test_gateway_logging_in_another_time_zone_does_not_count(self):
+        # Five hours ahead reads as the future, five behind as before the
+        # restart: no usable line, and the caller watches the form.
+        now = time.time()
+        self.assertFalse(self._check([self._line(now + 5 * 3600)],
+                                     started=now - 3))
+        self.assertFalse(self._check([self._line(now - 5 * 3600)],
+                                     started=now - 3))
+
+    def test_line_is_found_far_from_the_end_of_a_long_log(self):
+        now = time.time()
+        filler = [f"{self._stamp(now)} INFO  [x] - " + "y" * 100] * 1500
+        self.assertTrue(self._check([self._line(now - 1)] + filler,
+                                    started=now - 3))
+
+    def test_wording_is_the_line_both_gateway_versions_wrote(self):
+        self.assertIn(gc._SAVED_SESSION_ACCEPTED_LOG_LINE,
+                      "23:30:18.133 Passed session token authentication.")
+        self.assertIn(gc._SAVED_SESSION_ACCEPTED_LOG_LINE, self._line(0))
+
+
+class TestProcessStartedWall(unittest.TestCase):
+    def _with_proc(self, stat, proc_stat="cpu 1 2 3\nbtime 1700000000\n"):
+        from unittest.mock import mock_open
+        files = {"/proc/4242/stat": stat, "/proc/stat": proc_stat}
+
+        def opener(path, *a, **k):
+            if path not in files or files[path] is None:
+                raise FileNotFoundError(path)
+            return mock_open(read_data=files[path])()
+        with patch("builtins.open", side_effect=opener), \
+             patch.object(gc.os, "sysconf", return_value=100):
+            return gc._process_started_wall(4242)
+
+    # Field 22 (starttime) is 123400 ticks: 1234 s after boot.
+    STAT = ("4242 ({comm}) S 1 4242 4242 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 "
+            "40 0 123400 1000 2000 0 0 0")
+
+    def test_start_time_is_boot_time_plus_ticks(self):
+        self.assertEqual(self._with_proc(self.STAT.format(comm="java")),
+                         1700000000 + 1234)
+
+    def test_command_name_with_spaces_and_brackets(self):
+        self.assertEqual(
+            self._with_proc(self.STAT.format(comm="my (odd) java 9")),
+            1700000000 + 1234)
+
+    def test_unreadable_proc_is_none(self):
+        self.assertIsNone(self._with_proc(None))
+        self.assertIsNone(self._with_proc("garbage"))
+        self.assertIsNone(self._with_proc(self.STAT.format(comm="java"),
+                                          proc_stat="cpu 1 2 3\n"))
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "needs Linux /proc")
+    def test_this_process_started_before_now_and_not_long_ago(self):
+        started = gc._process_started_wall(os.getpid())
+        self.assertIsNotNone(started)
+        self.assertLessEqual(started, time.time() + 1)
+        self.assertGreater(started, time.time() - 6 * 3600)
+
+
 class TestAdoptSelfRestartedGateway(unittest.TestCase):
     """_adopt_self_restarted_gateway orchestration: only acts on a
     fresh restarter.log, waits for the NEW JVM's agent, repoints the
@@ -3008,7 +3135,7 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         cfg = dict(
             age=1.0, new_pid=5020, alive=True, port_open=True,
             texts=set(), buttons=set(), redrive=True, login_state=None,
-            maintenance=False, refused=None,
+            maintenance=False, refused=None, accepted=False,
         )
         cfg.update(overrides)
         stack = [
@@ -3031,6 +3158,10 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
             # every re-drive would sit out the 8-minute maintenance delay.
             patch.object(gc, "_is_ibkr_maintenance_window",
                          return_value=cfg["maintenance"]),
+            # Never a real /proc or launcher.log.
+            patch.object(gc, "_process_started_wall", return_value=1000.0),
+            patch.object(gc, "_saved_session_accepted_since",
+                         return_value=cfg["accepted"]),
         ]
         return stack
 
@@ -3708,6 +3839,94 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         text = "\n".join(logs.output)
         self.assertIn("status=failed_login", text)
         self.assertNotIn("session_expired", text)
+
+    # Issue #102: Gateway's own log says when IBKR accepted the session it
+    # saved. From that line on the login window is not a request for
+    # credentials, however long it stays up.
+
+    def test_accepted_session_is_never_typed_into_however_long_the_form_shows(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 0.5
+        stack = self._adopting(texts={"Username", "Password"},
+                               login_state="ready", accepted=True,
+                               maintenance=True)
+        stack.append(patch.object(gc, "_apply_maintenance_recovery_delay"))
+        # Enabled, port closed, for four polls: eight times the hold.
+        self._sequence(stack, "is_api_port_open",
+                       [False, False, False, False, True])
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+        mocks["_apply_maintenance_recovery_delay"].assert_not_called()
+        mocks["signal_ready"].assert_called_once()
+        mocks["_saved_session_accepted_since"].assert_called_with(1000.0)
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("launcher.log says IBKR accepted"), 1)
+        self.assertIn("status=adopted", text)
+        self.assertNotIn("session was not preserved", text)
+
+    def test_accepted_line_is_read_once_then_remembered(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        stack = self._adopting(texts={"Username", "Password"},
+                               login_state="ready", accepted=True)
+        self._sequence(stack, "is_api_port_open",
+                       [False, False, False, True])
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_saved_session_accepted_since"].assert_called_once()
+
+    def test_accepted_line_that_appears_during_the_hold_ends_it(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 20
+        gc._AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS = 1.5
+        stack = self._adopting(texts={"Username", "Password"},
+                               login_state="ready")
+        self._sequence(stack, "_saved_session_accepted_since", [False, True])
+        self._sequence(stack, "is_api_port_open",
+                       [False, False, False, False, True])
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+
+    def test_accepted_session_whose_port_never_opens_is_started_again(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 2
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", accepted=True)
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        mocks["_redrive_login"].assert_not_called()
+        text = "\n".join(logs.output)
+        self.assertIn("status=failed_api_timeout", text)
+        self.assertIn("although Gateway's launcher.log says IBKR accepted",
+                      text)
+
+    def test_log_is_not_read_when_the_port_is_open_or_no_form_shows(self):
+        result, mocks = self._run(self._adopting(accepted=True))
+        self.assertTrue(result)
+        mocks["_saved_session_accepted_since"].assert_not_called()
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 2
+        result, mocks = self._run(self._adopting(port_open=False,
+                                                 accepted=True))
+        self.assertFalse(result)
+        mocks["_saved_session_accepted_since"].assert_not_called()
+
+    def test_greyed_out_form_is_waited_for_without_reading_the_log(self):
+        gc._AUTO_RESTART_API_TIMEOUT_SECONDS = 2
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="busy", accepted=True)
+        result, mocks = self._run(stack)
+        self.assertFalse(result)
+        mocks["_saved_session_accepted_since"].assert_not_called()
+
+    def test_refused_session_dialog_still_wins_over_the_log(self):
+        stack = self._adopting(port_open=False, texts={"Username", "Password"},
+                               login_state="ready", accepted=True,
+                               refused="IBKR Gateway")
+        with self.assertLogs(gc.log, level="INFO") as logs:
+            result, mocks = self._run(stack)
+        self.assertFalse(result)
+        self.assertIn("status=session_expired", "\n".join(logs.output))
 
     def test_session_carried_over_is_adopted_without_reading_dialogs_first(self):
         # The port is checked before anything else: a good restart costs

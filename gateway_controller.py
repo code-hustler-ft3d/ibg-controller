@@ -4423,6 +4423,64 @@ def _wait_for_self_restarted_agent(old_pid, timeout, exclude=(),
     return None
 
 
+# What Gateway writes to launcher.log when IBKR accepts the session it
+# saved before restarting (seen on 10.50.1g and 10.50.1h). From that line
+# on the restarted Gateway is logged in, whatever its login window shows.
+_SAVED_SESSION_ACCEPTED_LOG_LINE = "Passed session token authentication"
+_LAUNCHER_LOG_STAMP = "%Y-%m-%d %H:%M:%S.%f"
+
+
+def _process_started_wall(pid):
+    """Wall-clock time the process started, from /proc. None when it
+    cannot be read."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            stat = f.read()
+        # The command name (field 2) may hold spaces and brackets; the
+        # numbered fields resume after its closing bracket, at field 3.
+        ticks = int(stat.rsplit(")", 1)[1].split()[19])    # field 22
+        with open("/proc/stat", encoding="ascii", errors="replace") as f:
+            btime = next(int(line.split()[1]) for line in f
+                         if line.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def _saved_session_accepted_since(started_wall):
+    """True when launcher.log says, in a line stamped after
+    ``started_wall``, that IBKR accepted the session Gateway saved.
+
+    The time check keeps a line from an earlier restart out. A line
+    whose stamp cannot be read, or lies in the future (Gateway logging
+    in another time zone), does not count: with no usable line the
+    caller falls back to watching the login form.
+    """
+    if started_wall is None:
+        return False
+    path = os.path.join(JTS_CONFIG_DIR, "launcher.log")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 262144))
+            tail = f.read()
+    except OSError:
+        return False
+    now = time.time()
+    for line in reversed(tail.splitlines()):
+        if _SAVED_SESSION_ACCEPTED_LOG_LINE not in line:
+            continue
+        try:
+            stamp = datetime.strptime(line[:23], _LAUNCHER_LOG_STAMP).timestamp()
+        except ValueError:
+            continue
+        if started_wall - 1 <= stamp <= now + 5:
+            return True
+        if stamp < started_wall - 1:
+            return False        # older lines only from here up
+    return False
+
+
 def _wait_for_adopted_api_port(api_port):
     """After a login re-driven on the adopted Gateway failed: True when
     its API port opens within _AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS,
@@ -4567,6 +4625,8 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
         last_status = time.monotonic()
         died = False
         own_login_seen = False
+        session_accepted = False
+        started_wall = _process_started_wall(new_pid)
         form_since = None
         drained = False
         last_said = None
@@ -4602,6 +4662,21 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                              "session it saved before restarting (its login "
                              "fields are greyed out); waiting for it")
                     own_login_seen = True
+                form_since = None
+            elif login_window and (
+                    session_accepted
+                    or _saved_session_accepted_since(started_wall)):
+                # Gateway's own log says IBKR accepted the session it
+                # saved: it is logged in and the API port is on its way,
+                # whatever the login window shows meanwhile (issue #102:
+                # the form read as enabled in the second that line was
+                # written). Nothing to type; wait for the port.
+                if not session_accepted:
+                    log.info("AUTORESTART: Gateway's launcher.log says IBKR "
+                             "accepted the session it saved before "
+                             "restarting; waiting for the API port, not "
+                             "typing a login")
+                    session_accepted = True
                 form_since = None
             elif login_window and (
                     form_since is None
@@ -4696,7 +4771,12 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                    "falling back to a controller-driven relaunch")
             return False
         since = "the maintenance delay" if drained else "adoption"
-        if own_login_seen:
+        if session_accepted:
+            why = (f"API port {api_port} did not open within "
+                   f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of {since} although "
+                   "Gateway's launcher.log says IBKR accepted its saved "
+                   "session; falling back to a controller-driven relaunch")
+        elif own_login_seen:
             why = (f"API port {api_port} did not open within "
                    f"{_AUTO_RESTART_API_TIMEOUT_SECONDS}s of {since} while "
                    "Gateway was logging in with its saved session; falling "

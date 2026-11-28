@@ -505,6 +505,8 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
             patch.object(gc, "_AUTO_RESTART_API_TIMEOUT_SECONDS", 15),
             patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 2),
             patch.object(gc, "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS", 1),
+            # No real launcher.log unless a test writes one.
+            patch.object(gc, "JTS_CONFIG_DIR", self.tmp.name),
             patch.object(gc, "_AUTO_RESTART_PROBE_SECONDS", 3),
             patch.object(gc, "_AUTO_RESTART_DETECT_GRACE_SECONDS", 1),
             patch.object(gc, "_is_ibkr_maintenance_window", lambda *a, **k: False),
@@ -717,6 +719,42 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
         self.assertEqual(relaunches, 0, "tore down the self-restarted Gateway")
         self.assertIsNone(new.poll(), "adopted JVM was killed")
         self.assertTrue(os.path.exists(self.ready))
+
+    def test_form_left_enabled_is_not_typed_into_once_the_log_says_accepted(self):
+        # Issue #102 with the form outlasting the hold: the login window
+        # stays up and enabled for six seconds (hold: one) while the port
+        # is closed, and Gateway's launcher.log already has the line that
+        # IBKR accepted the saved session.
+        self._running_then_killed()
+        self._write_restarter_log()
+        new = self._start_jvm(api=True, login_dialog=True, api_after=6)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S") + ".000"
+        with open(os.path.join(self.tmp.name, "launcher.log"), "w") as f:
+            f.write(f"{stamp} INFO  [AWT-EventQueue-0] - Running in "
+                    "auto-restart mode: restoring session token and session "
+                    "ID [userDirname=x]...\n"
+                    f"{stamp} INFO  [JTS-AuthDispatcherS2-18] - Passed session "
+                    "token authentication.\n")
+        redrives, delays = [], []
+        with patch.object(gc, "_AUTO_RESTART_LOGIN_FORM_HOLD_SECONDS", 1), \
+             patch.object(gc, "_process_started_wall",
+                          side_effect=lambda pid: time.time() - 30), \
+             patch.object(gc, "_is_ibkr_maintenance_window",
+                          lambda *a, **k: True), \
+             patch.object(gc, "_apply_maintenance_recovery_delay",
+                          side_effect=lambda r: delays.append(r)), \
+             patch.object(gc, "_redrive_login",
+                          side_effect=lambda app: (redrives.append(app), False)[1]), \
+             self.assertLogs(gc.log, level="INFO") as logs:
+            ok, relaunches, elapsed = self._recover()
+
+        self.assertTrue(ok)
+        self.assertEqual((redrives, delays, relaunches), ([], [], 0))
+        self.assertGreater(elapsed, 4)
+        self.assertIsNone(new.poll(), "adopted JVM was killed")
+        text = "\n".join(logs.output)
+        self.assertIn("launcher.log says IBKR accepted", text)
+        self.assertNotIn("session was not preserved", text)
 
     def test_gateway_that_logs_in_after_a_failed_relogin_is_kept(self):
         # Issue #102, outside the reset window: the form outlasted the

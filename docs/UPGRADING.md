@@ -84,12 +84,14 @@ anything from you.
   reason="self-restarted Gateway needs a full re-login"` followed ten
   minutes later by `ALERT_AUTO_RESTART status=failed_login`, with the
   API reachable in between, that was this; those nights now end in
-  `status=adopted`. When the session really is gone, the login on the
-  restarted Gateway starts 30 s later than before, and
-  `status=failed_login` comes 30 s after that login fails. `status=adopted`
-  has one new `reason`, `API port ... open after the re-driven login
-  failed`: Gateway logged in while a login from the controller was
-  failing, and is kept.
+  `status=adopted`. The controller now also reads Gateway's
+  `launcher.log` for the line saying IBKR accepted the saved session,
+  and does not type a login once it is there. When the session really
+  is gone, the login on the restarted Gateway starts 30 s later than
+  before, and `status=failed_login` comes 30 s after that login fails.
+  `status=adopted` has one new `reason`, `API port ... open after the
+  re-driven login failed`: Gateway logged in while a login from the
+  controller was failing, and is kept.
 
 ### v0.19.0
 
