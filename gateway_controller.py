@@ -4047,6 +4047,11 @@ _AUTO_RESTART_DETECT_GRACE_SECONDS = 5
 # or a login dialog (session not preserved, e.g. IBKR's weekly full
 # re-authentication) before falling back to a relaunch.
 _AUTO_RESTART_API_TIMEOUT_SECONDS = 180
+# After a re-driven login on the adopted JVM fails, how long to keep
+# checking the API port before tearing that JVM down. Gateway can show its
+# login form as ready for a moment and then log in with its saved session
+# on its own (issue #102); the open port is then the evidence that counts.
+_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 30
 # Exit status reported by _AdoptedProcess for a JVM the controller did
 # not spawn: waitpid() only works on children, so the real code is not
 # observable. Deliberately not an int so it can never be mistaken for a
@@ -4408,6 +4413,20 @@ def _wait_for_self_restarted_agent(old_pid, timeout, exclude=(),
     return None
 
 
+def _wait_for_adopted_api_port(api_port):
+    """True once the adopted Gateway's API port opens within
+    _AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS, False when it doesn't or the
+    JVM exits first."""
+    deadline = time.monotonic() + _AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS
+    while GATEWAY_PROC.poll() is None:
+        if is_api_port_open(api_port):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+    return False
+
+
 def _adopt_self_restarted_gateway(reason, *, exit_code=None):
     """Issue #23: if the JVM exit that triggered recovery was Gateway's
     own daily auto-restart, adopt the instance install4j is bringing up
@@ -4593,6 +4612,17 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                 if _is_ibkr_maintenance_window():
                     _apply_maintenance_recovery_delay(
                         "self-restarted Gateway needs a full re-login")
+                # The form can read as ready just before Gateway logs in
+                # with its saved session (issue #102). A Gateway whose API
+                # port is open is serving: never log in over it or tear it
+                # down.
+                if is_api_port_open(api_port):
+                    _alert(log.info, "adopted", new_pid,
+                           f"API port {api_port} open before the login was "
+                           "re-driven — Gateway logged in with its saved "
+                           "session")
+                    signal_ready()
+                    return True
                 if _redrive_login(new_app):
                     _alert(log.info, "adopted", new_pid,
                            "session not preserved; full login re-driven on the "
@@ -4603,6 +4633,13 @@ def _adopt_self_restarted_gateway(reason, *, exit_code=None):
                     _alert(log.info, "session_expired", new_pid,
                            _SESSION_EXPIRED_WHY)
                     return False
+                if _wait_for_adopted_api_port(api_port):
+                    _alert(log.info, "adopted", new_pid,
+                           f"API port {api_port} opened after the re-driven "
+                           "login failed — Gateway logged in with its saved "
+                           "session")
+                    signal_ready()
+                    return True
                 _alert(log.warning, "failed_login", new_pid,
                        "login on the adopted Gateway failed; falling back to a "
                        "controller-driven relaunch")

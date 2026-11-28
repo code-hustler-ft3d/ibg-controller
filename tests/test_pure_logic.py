@@ -2975,7 +2975,8 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
                 "_AUTO_RESTART_ADOPT_TIMEOUT_SECONDS",
                 "_AUTO_RESTART_API_TIMEOUT_SECONDS",
                 "_AUTO_RESTART_DETECT_GRACE_SECONDS",
-                "_AUTO_RESTART_PROBE_SECONDS")
+                "_AUTO_RESTART_PROBE_SECONDS",
+                "_AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS")
 
     def setUp(self):
         self._saved = {k: getattr(gc, k) for k in self._GLOBALS}
@@ -2989,6 +2990,7 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         # Off by default here so each test says explicitly whether it is
         # exercising the restarter.log path or the socket-probe fallback.
         gc._AUTO_RESTART_PROBE_SECONDS = 0
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 0
 
     def tearDown(self):
         for k, v in self._saved.items():
@@ -3225,6 +3227,41 @@ class TestAdoptSelfRestartedGateway(unittest.TestCase):
         self.assertTrue(result)
         mocks["_apply_maintenance_recovery_delay"].assert_called_once()
         mocks["_redrive_login"].assert_called_once()
+
+    def test_port_open_after_the_maintenance_delay_is_adopted(self):
+        # Issue #102: the login form read as ready, then Gateway logged in
+        # with its saved session during the reset-window delay. The
+        # re-driven login found no form and the logged-in Gateway was
+        # torn down and logged in again.
+        logged_in = []
+        stack = self._adopting(port_open=False, texts={"Username"},
+                               maintenance=True)
+        stack[3] = patch.object(gc, "is_api_port_open",
+                                side_effect=lambda *a, **k: bool(logged_in))
+        stack.append(patch.object(
+            gc, "_apply_maintenance_recovery_delay",
+            side_effect=lambda reason: logged_in.append(True)))
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_not_called()
+        mocks["signal_ready"].assert_called_once()
+
+    def test_port_opening_after_a_failed_relogin_keeps_the_gateway(self):
+        # Outside the reset window the login is re-driven at once. When
+        # Gateway logs in with its saved session meanwhile, the re-drive
+        # fails but the API port opens: that Gateway is serving.
+        gc._AUTO_RESTART_RELOGIN_PORT_GRACE_SECONDS = 5
+        logged_in = []
+        stack = self._adopting(port_open=False, texts={"Username"})
+        stack[3] = patch.object(gc, "is_api_port_open",
+                                side_effect=lambda *a, **k: bool(logged_in))
+        stack[8] = patch.object(
+            gc, "_redrive_login",
+            side_effect=lambda app: logged_in.append(True) or False)
+        result, mocks = self._run(stack)
+        self.assertTrue(result)
+        mocks["_redrive_login"].assert_called_once()
+        mocks["signal_ready"].assert_called_once()
 
     def test_disclaimers_dismissed_while_waiting(self):
         opened = iter([False, True])
