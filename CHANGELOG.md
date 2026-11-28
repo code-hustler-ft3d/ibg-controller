@@ -4,6 +4,25 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A self-restarted Gateway that logged in with its saved session is no
+  longer torn down (#102).** Gateway can show its login form as ready
+  for a moment before it logs in with the session it saved. The
+  controller then took the session as lost and re-drove the login.
+  Inside IBKR's reset window it first waited
+  `CCP_MAINTENANCE_RECOVERY_DELAY_SECONDS`, during which Gateway was
+  logged in and serving; the re-drive then found no login form, logged
+  `status=failed_login` and tore that Gateway down for a full login with
+  second factor, about 9 minutes without the API. Now an open API port
+  decides: the controller checks it before re-driving the login, and
+  after a re-driven login fails it keeps checking for
+  30 s before falling back to a relaunch. Either way the line is
+  `ALERT_AUTO_RESTART status=adopted`, and its `reason` says the port
+  opened. Restarts that lose the session behave as before.
+
 ## [0.19.0] - 2026-11-25
 
 ### Changed
