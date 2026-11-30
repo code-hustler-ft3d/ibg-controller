@@ -5132,9 +5132,10 @@ class TestUpstreamWatchdog(unittest.TestCase):
 
     # --- the tick ---
 
-    def _tick(self, reading, now, in_window=False):
+    def _tick(self, reading, now, in_window=False, dialog=None):
         with patch.object(gc, "_read_upstream_connected", return_value=reading), \
              patch.object(gc, "_is_ibkr_maintenance_window", return_value=in_window), \
+             patch.object(gc, "_saved_session_refused_dialog", return_value=dialog), \
              patch.object(gc, "_capture_upstream_diagnostics") as cap, \
              _capture_controller_errors() as errors:
             due = gc._tick_result = gc._upstream_tick(now)
@@ -5179,6 +5180,33 @@ class TestUpstreamWatchdog(unittest.TestCase):
         due, _, _ = self._tick(False, 3600.0 + gc._UPSTREAM_GRACE_SECONDS - 1)
         self.assertFalse(due)
         due, _, _ = self._tick(False, 3600.0 + gc._UPSTREAM_GRACE_SECONDS)
+        self.assertTrue(due)
+
+    def test_refused_session_dialog_relaunches_without_the_grace(self):
+        # Field reports, weekly re-authentications in a row: Gateway sat
+        # behind this dialog for the whole grace, then the relaunch logged
+        # in at the first try.
+        self._tick(False, 1000.0)
+        due, errors, cap = self._tick(False, 1030.0, dialog="IBKR Gateway")
+        self.assertTrue(due)
+        self.assertTrue(gc._upstream_recovery)
+        self.assertEqual(gc._current_state, gc.State.UPSTREAM_DOWN)
+        alert = [e for e in errors if e.startswith("ALERT_UPSTREAM_DOWN ")]
+        self.assertEqual(len(alert), 1)
+        self.assertIn("down_seconds=30 ", alert[0])
+        cap.assert_called_once()
+
+    def test_refused_session_dialog_after_the_window_waits_the_grace(self):
+        # Logins right after the reset window get the full margin, dialog
+        # or not.
+        self._tick(False, 0.0, in_window=True)
+        due, _, _ = self._tick(False, 3600.0, dialog="IBKR Gateway")
+        self.assertFalse(due)
+        due, _, _ = self._tick(False, 3600.0 + gc._UPSTREAM_GRACE_SECONDS - 1,
+                               dialog="IBKR Gateway")
+        self.assertFalse(due)
+        due, _, _ = self._tick(False, 3600.0 + gc._UPSTREAM_GRACE_SECONDS,
+                               dialog="IBKR Gateway")
         self.assertTrue(due)
 
     def test_connected_reading_ends_recovery(self):
