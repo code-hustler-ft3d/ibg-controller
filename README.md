@@ -115,7 +115,7 @@ Deeper guides:
 | Requirement | Notes |
 |---|---|
 | Linux `amd64`/`arm64` | Ubuntu 26.04 base (since v0.17.0; 24.04 before); Python 3.14 in the image |
-| IB Gateway 10.x | Release images pin **10.50.1h** (IBKR's `stable` channel) |
+| IB Gateway 10.x | Release images pin **10.50.1i** (IBKR's `stable` channel) |
 | Python 3.10+ | Runtime; stdlib only, no pip installs |
 | JDK 17+ | Build time only — runtime uses the JRE bundled with Gateway |
 | `python3`, `matchbox-window-manager`, `curl` | The packages the controller needs in the image, besides Gateway's own and the start-up scripts' |
