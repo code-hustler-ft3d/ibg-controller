@@ -4,6 +4,13 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Gateway 10.50.1i** (from 10.50.1h), IBKR's current `stable` build.
+  The Ubuntu 26.04 base image is pinned at its current digest.
+
 ## [0.19.1] - 2026-11-28
 
 ### Fixed
