@@ -40,10 +40,10 @@
 # dist/ with the agent jar and the controller .py, then `docker build .`
 # from the same directory.
 
-ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
-ARG IB_GATEWAY_VERSION=10.50.1i
-ARG IB_GATEWAY_SHA256_X64=5e7a3acc2cc40095496ce473f0a6cba3b40be558dda51bb0ab2742e4282ab13f
-ARG IB_GATEWAY_SHA256_ARM=5a33e2487b103de7919ff5e78a598a3a339174355bf65cd8ce8a515596b8569b
+ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG IB_GATEWAY_VERSION=10.50.1j
+ARG IB_GATEWAY_SHA256_X64=a4cccf173fbe0cc7c02d3c62914694d61e79856f68ec2adbe31e7a7a23aa173e
+ARG IB_GATEWAY_SHA256_ARM=04273cbcb0b36f673d6d226cb8bea97278c01c7199f4628ee84c22d3af57300f
 ARG IB_GATEWAY_INSTALLER_URL=https://github.com/code-hustler-ft3d/ibg-controller/releases/download/build-inputs
 ARG IBC_URL=https://github.com/code-hustler-ft3d/ibg-controller/releases/download/build-inputs/IBCLinux-3.24.2.zip
 ARG IBC_SHA256=cc097ca1dfa75413a5fbe02e4743050af15f3308eb6a97c769b3cff9850c80c5
