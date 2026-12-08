@@ -4,6 +4,33 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.20.0] - 2026-12-08
+
+### Changed
+
+- **Behind Gateway's dialog saying IBKR refused its saved session, the
+  upstream watchdog no longer waits out `UPSTREAM_DOWN_GRACE_SECONDS`.**
+  At IBKR's weekly full re-authentication a running Gateway loses its
+  connection and shows "Connection to server failed: The security
+  tokens associated with your login credentials have expired
+  (routinely) ...". It asks for a manual login and Gateway does not
+  reconnect behind it, so the grace only lengthened the outage: on
+  weekly re-authentications in a row the dialog stayed up for the whole
+  10 minutes, and the relaunch that followed logged in at the first try.
+  Now the check that sees the dialog raises `ALERT_UPSTREAM_DOWN` and,
+  with relaunching on, relaunches at once; an INFO line before it names
+  the dialog. An outage that began inside the reset window still waits
+  the full grace after the window, dialog or not. The alert line itself
+  is unchanged.
+
+  The grace is skipped at most once an hour per mode. If the relaunched
+  Gateway logs in, reads connected and drops behind the dialog again
+  within the hour, that outage waits the grace as before, and an INFO
+  line says so (`... refused its saved session again within the hour;
+  waiting out UPSTREAM_DOWN_GRACE_SECONDS this time`). Without the limit
+  a refusal that keeps coming back would be answered with a full login
+  every few minutes.
+
 ## [0.19.2] - 2026-12-02
 
 ### Changed

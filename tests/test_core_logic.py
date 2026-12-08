@@ -553,6 +553,17 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
             time.sleep(0.1)
         self.fail("fake JVM never answered on the agent socket")
 
+    def _assert_exits(self, proc, msg):
+        # The controller counts a Gateway as gone once /proc shows its
+        # main thread as a zombie. On Linux a process with other threads
+        # still exiting shows that a moment before its parent can collect
+        # it, so poll() right after the teardown can still say "running".
+        # A process nothing stopped never exits here, so the wait fails.
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail(msg)
+
     def _running_then_killed(self):
         """Bring up a JVM, register it as the controller's, then kill it —
         i.e. what install4j's restarter does to the calling launcher."""
@@ -642,7 +653,7 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
         self.assertLess(elapsed, 20, "retry budget is not bounded")
 
         self.assertEqual(relaunches, 1)
-        self.assertIsNotNone(dying.poll())
+        self._assert_exits(dying, "the dying Gateway was left running")
 
     def test_gateway_logging_itself_in_is_adopted_not_typed_over(self):
         # Issue #76: the replacement Gateway shows its login window with
@@ -818,7 +829,7 @@ class TestAutoRestartAdoptionEndToEnd(unittest.TestCase):
         self.assertEqual(redrives, [], "tried to log in behind the dialog")
         self.assertIn("status=session_expired", text)
         self.assertNotRegex(text, r"ALERT_AUTO_RESTART[^\n]*status=failed_")
-        self.assertIsNotNone(new.poll(), "the refused Gateway was left running")
+        self._assert_exits(new, "the refused Gateway was left running")
         # Well inside the 15 s this class allows the API port.
         self.assertLess(elapsed, 10)
 

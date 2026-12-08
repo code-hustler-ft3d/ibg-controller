@@ -50,7 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 
-__version__ = "0.19.2"
+__version__ = "0.20.0"
 
 # Wall-clock timestamp recorded when the controller module loads. Reported
 # by the /health endpoint as `uptime_seconds` so monitoring can spot a
@@ -5568,6 +5568,11 @@ _upstream_relaunches = 0
 _upstream_rejected_before = False   # last relaunch showed the bad-credentials fingerprint
 _upstream_declared = False          # ALERT_UPSTREAM_DOWN raised for this outage
 _upstream_dead_jvm = None           # the exited JVM already handled during recovery
+# The grace is skipped behind the saved-session-refused dialog at most once
+# in this long. Kept across outages: _upstream_reset leaves both alone.
+_UPSTREAM_GRACE_SKIP_INTERVAL = 3600
+_upstream_grace_skipped_at = None   # monotonic; the last time the grace was skipped
+_upstream_grace_kept_for = None     # the outage already told it waits the grace
 
 
 def _read_upstream_connected():
@@ -5691,6 +5696,7 @@ def _upstream_tick(now=None):
     due now."""
     global _upstream_connected, _upstream_down_since, _upstream_grace_since
     global _upstream_recovery, _upstream_next_relaunch_at, _upstream_declared
+    global _upstream_grace_skipped_at, _upstream_grace_kept_for
     now = time.monotonic() if now is None else now
     reading = _read_upstream_connected()
     _upstream_connected = reading
@@ -5728,7 +5734,37 @@ def _upstream_tick(now=None):
         if _upstream_grace_since is None:
             _upstream_grace_since = now
         if now - _upstream_grace_since < _UPSTREAM_GRACE_SECONDS:
-            return False
+            # Gateway's dialog saying IBKR refused its saved session asks
+            # for a manual login, and Gateway does not reconnect behind it:
+            # the grace only lengthens the outage (field reports, weekly
+            # re-authentications in a row: the dialog stayed up for the
+            # whole grace, and the relaunch logged in at the first try).
+            # Only for an outage that began outside the reset window, when
+            # the grace clock started with it: after the window IBKR keeps
+            # the full margin.
+            if (_upstream_grace_since != _upstream_down_since
+                    or _saved_session_refused_dialog() is None):
+                return False
+            # At most once an hour. A relaunched Gateway that logs in,
+            # reads connected and drops behind the dialog again starts a
+            # new outage with the relaunch count back at zero, so without
+            # this every refusal would be answered with a full login a
+            # few minutes after the last one. The second refusal within
+            # the hour waits the grace, as every outage did before.
+            if (_upstream_grace_skipped_at is not None
+                    and now - _upstream_grace_skipped_at
+                    < _UPSTREAM_GRACE_SKIP_INTERVAL):
+                if _upstream_grace_kept_for != _upstream_down_since:
+                    _upstream_grace_kept_for = _upstream_down_since
+                    log.info("Upstream: Gateway's dialog says IBKR refused "
+                             "its saved session again within the hour; "
+                             "waiting out UPSTREAM_DOWN_GRACE_SECONDS this "
+                             "time")
+                return False
+            _upstream_grace_skipped_at = now
+            log.info("Upstream: Gateway's dialog says IBKR refused its saved "
+                     "session, and Gateway does not reconnect behind it; not "
+                     "waiting out UPSTREAM_DOWN_GRACE_SECONDS")
         _upstream_declared = True
         relaunch = _upstream_relaunch_enabled()
         action = ("relaunching this mode; retries back off to hourly"
