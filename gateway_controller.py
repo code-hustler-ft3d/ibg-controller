@@ -5728,7 +5728,20 @@ def _upstream_tick(now=None):
         if _upstream_grace_since is None:
             _upstream_grace_since = now
         if now - _upstream_grace_since < _UPSTREAM_GRACE_SECONDS:
-            return False
+            # Gateway's dialog saying IBKR refused its saved session asks
+            # for a manual login, and Gateway does not reconnect behind it:
+            # the grace only lengthens the outage (field reports, weekly
+            # re-authentications in a row: the dialog stayed up for the
+            # whole grace, and the relaunch logged in at the first try).
+            # Only for an outage that began outside the reset window, when
+            # the grace clock started with it: after the window IBKR keeps
+            # the full margin.
+            if (_upstream_grace_since != _upstream_down_since
+                    or _saved_session_refused_dialog() is None):
+                return False
+            log.info("Upstream: Gateway's dialog says IBKR refused its saved "
+                     "session, and Gateway does not reconnect behind it; not "
+                     "waiting out UPSTREAM_DOWN_GRACE_SECONDS")
         _upstream_declared = True
         relaunch = _upstream_relaunch_enabled()
         action = ("relaunching this mode; retries back off to hourly"
