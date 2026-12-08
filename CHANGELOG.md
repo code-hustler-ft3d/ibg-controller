@@ -23,6 +23,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
   the full grace after the window, dialog or not. The alert line itself
   is unchanged.
 
+  The grace is skipped at most once an hour per mode. If the relaunched
+  Gateway logs in, reads connected and drops behind the dialog again
+  within the hour, that outage waits the grace as before, and an INFO
+  line says so (`... refused its saved session again within the hour;
+  waiting out UPSTREAM_DOWN_GRACE_SECONDS this time`). Without the limit
+  a refusal that keeps coming back would be answered with a full login
+  every few minutes.
+
 ## [0.19.2] - 2026-12-02
 
 ### Changed

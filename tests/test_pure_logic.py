@@ -5084,6 +5084,8 @@ class TestUpstreamWatchdog(unittest.TestCase):
     def setUp(self):
         gc._upstream_reset()
         gc._upstream_connected = None
+        gc._upstream_grace_skipped_at = None
+        gc._upstream_grace_kept_for = None
         gc._twofa_needs_operator = False
         self.prev_state = gc._current_state
         gc._current_state = gc.State.MONITORING
@@ -5097,6 +5099,8 @@ class TestUpstreamWatchdog(unittest.TestCase):
     def _restore(self):
         gc._upstream_reset()
         gc._upstream_connected = None
+        gc._upstream_grace_skipped_at = None
+        gc._upstream_grace_kept_for = None
         gc._current_state = self.prev_state
 
     # --- reading Gateway's label ---
@@ -5208,6 +5212,51 @@ class TestUpstreamWatchdog(unittest.TestCase):
         due, _, _ = self._tick(False, 3600.0 + gc._UPSTREAM_GRACE_SECONDS,
                                dialog="IBKR Gateway")
         self.assertTrue(due)
+
+    def _refused_then_relaunched_and_connected(self):
+        """One refusal answered at once: the dialog at 1030, a relaunch
+        that logs in, and a connected reading at 1150."""
+        self._tick(False, 1000.0)
+        due, _, _ = self._tick(False, 1030.0, dialog="IBKR Gateway")
+        self.assertTrue(due)
+        # What _upstream_relaunch does once the relaunch has logged in.
+        gc._upstream_relaunches += 1
+        gc._upstream_reset(keep_backoff=True)
+        self._tick(True, 1150.0)
+        self.assertEqual(gc._upstream_relaunches, 0)
+
+    def test_second_refusal_within_the_hour_waits_the_grace(self):
+        # A Gateway that logs in, reads connected and drops behind the
+        # dialog again starts a new outage with the relaunch count at
+        # zero. Without a limit every refusal is answered with a full
+        # login a few minutes after the last one.
+        self._refused_then_relaunched_and_connected()
+        grace = gc._UPSTREAM_GRACE_SECONDS
+        self._tick(False, 1180.0)
+        with self.assertLogs(gc.log, "INFO") as logs:
+            due, errors, _ = self._tick(False, 1210.0, dialog="IBKR Gateway")
+            self.assertFalse(due)
+            self.assertEqual(errors, [])
+            due, _, _ = self._tick(False, 1180.0 + grace - 1,
+                                   dialog="IBKR Gateway")
+            self.assertFalse(due)
+        said = [m for m in logs.output if "again within the hour" in m]
+        self.assertEqual(len(said), 1, "said once per outage, not per check")
+        due, errors, _ = self._tick(False, 1180.0 + grace,
+                                    dialog="IBKR Gateway")
+        self.assertTrue(due)
+        alert = [e for e in errors if e.startswith("ALERT_UPSTREAM_DOWN ")]
+        self.assertEqual(len(alert), 1)
+        self.assertIn(f"down_seconds={grace} ", alert[0])
+
+    def test_refusal_an_hour_after_the_last_skips_the_grace_again(self):
+        self._refused_then_relaunched_and_connected()
+        again = 1030.0 + gc._UPSTREAM_GRACE_SKIP_INTERVAL
+        self._tick(False, again - 30)
+        due, errors, _ = self._tick(False, again, dialog="IBKR Gateway")
+        self.assertTrue(due)
+        alert = [e for e in errors if e.startswith("ALERT_UPSTREAM_DOWN ")]
+        self.assertIn("down_seconds=30 ", alert[0])
 
     def test_connected_reading_ends_recovery(self):
         self._tick(False, 0.0)
@@ -5415,6 +5464,8 @@ class TestMonitorLoopUpstream(unittest.TestCase):
     def setUp(self):
         gc._upstream_reset()
         gc._upstream_connected = None
+        gc._upstream_grace_skipped_at = None
+        gc._upstream_grace_kept_for = None
         gc._twofa_needs_operator = False
         self.prev_state = gc._current_state
         gc._current_state = gc.State.MONITORING
@@ -5428,6 +5479,8 @@ class TestMonitorLoopUpstream(unittest.TestCase):
     def _restore(self):
         gc._upstream_reset()
         gc._upstream_connected = None
+        gc._upstream_grace_skipped_at = None
+        gc._upstream_grace_kept_for = None
         gc._current_state = self.prev_state
 
     def _run(self, seconds, reading=False, jvm_alive=True, port_open=True,

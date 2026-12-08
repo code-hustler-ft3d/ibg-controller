@@ -548,8 +548,9 @@ connect and every request times out. The controller notices from the
 label and after 10 minutes outside IBKR's reset window reports
 `UPSTREAM_DOWN`, at once when Gateway shows its dialog saying IBKR
 refused its saved session (the weekly full re-authentication) and the
-outage began outside the window. With an unattended login
-(`TWOFACTOR_CODE` set) it
+outage began outside the window. It does that at most once an hour: a
+second refusal within the hour waits the 10 minutes. With an unattended
+login (`TWOFACTOR_CODE` set) it
 also relaunches that mode, backing off to hourly until a relaunch logs
 in or Gateway reports connected; otherwise it only reports, and you
 restart once IBKR is reachable (`UPSTREAM_RELAUNCH` sets this).
@@ -590,7 +591,7 @@ reachable.
 | Gateway JVM crash | ✅ in-place restart | ❌ not needed | `jvm_alive: false` in `/health` |
 | Gateway's own daily auto-restart | ✅ adopts the new JVM | ❌ not needed | `ALERT_AUTO_RESTART status=adopted` at `AUTO_RESTART_TIME` |
 | IBKR daily maintenance window | ✅ 8-min delay + re-auth | ❌ not needed | `ALERT_IBKR_MAINTENANCE_RECOVERY` inside the reset window |
-| Gateway disconnected from IBKR, port still open | ✅ with an unattended login: relaunch after 10 min (at once behind the saved-session-refused dialog), backing off to hourly | ✅ otherwise: restart once IBKR is reachable | `ALERT_UPSTREAM_DOWN`, `state: "UPSTREAM_DOWN"` |
+| Gateway disconnected from IBKR, port still open | ✅ with an unattended login: relaunch after 10 min (at once behind the saved-session-refused dialog, at most once an hour), backing off to hourly | ✅ otherwise: restart once IBKR is reachable | `ALERT_UPSTREAM_DOWN`, `state: "UPSTREAM_DOWN"` |
 | Gateway skips its scheduled logoff | ✅ the controller logs off 5 min later | ❌ not needed | `LOGOFF_BACKSTOP` |
 | CCP rate limiter tripped (genuine) | ✅ silent cool-down | ❌ not needed (wait up to 20 min) | `ccp_backoff_seconds > 0` |
 | **CCP lockout — concurrent/stranded session** | ❌ cannot auto-recover | ✅ log into IBKR Mobile (force-kicks TWS slot; web Portal does NOT) | `ALERT_CCP_PERSISTENT` + `ccp_lockout_streak >= 3` |

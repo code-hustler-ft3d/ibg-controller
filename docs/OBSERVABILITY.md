@@ -517,7 +517,9 @@ monotonic, so host sleep does not count. When the outage began outside
 the window and Gateway shows its dialog saying IBKR refused its saved
 session ("The security tokens associated with your login credentials
 have expired", the weekly full re-authentication), it fires on the
-check that sees the dialog: Gateway does not reconnect behind it.
+check that sees the dialog: Gateway does not reconnect behind it. That
+happens at most once an hour per mode; when the dialog comes back
+within the hour, the alert waits the full grace again.
 Field report 2026-10-03:
 Gateway showed a "Connection to server failed ... SSLHandshakeException"
 modal and stayed disconnected for about 17 hours while `/health` said
@@ -1092,7 +1094,7 @@ set `--no-healthcheck` at runtime or patch the Dockerfile.
 | `CCP_LOCKOUT_MAX_JVM_RESTARTS` | `0` | Number of SIGKILL-capable JVM teardown cycles `_escalate_to_jvm_restart` will attempt before giving up. Default `0` = halt immediately and emit `ALERT_CCP_PERSISTENT_HALT` (v0.5.9's new behaviour; rationale: the retry loop can compound the lockout it's trying to clear by re-stranding slots on each teardown). Set to `5` to restore pre-v0.5.9 auto-retry behaviour. Supersedes the internal `_JVM_RESTART_MAX_ATTEMPTS` constant when set positive. Added v0.5.9. |
 | `AUTO_RESTART_ADOPT` | `yes` | When the Gateway JVM exits right after install4j's restarter ran (Gateway's own `AUTO_RESTART_TIME` restart), adopt the instance install4j brings up instead of launching a second one — no login, no second factor. `no` restores the always-relaunch behaviour that raced the restarter (issue #23). Added v0.9.0. |
 | `PASSKEY_AUTHENTICATE` | unset (`no`) | `yes` lets the controller press **Authenticate** on Gateway's passkey prompt; the WebAuthn ceremony itself must be completed by an authenticator you run alongside the container. Unset, a passkey prompt fails loudly (`ALERT_2FA_FAILED reason="passkey/WebAuthn 2FA flow …"`) as it has since v0.8.1. Added v0.10.0. |
-| `UPSTREAM_DOWN_GRACE_SECONDS` | `600` | How long Gateway must report not-connected to IBKR, outside the reset window, before `ALERT_UPSTREAM_DOWN` (and the first relaunch, when relaunching is on). Not waited behind Gateway's dialog saying IBKR refused its saved session, unless the outage began inside the reset window. |
+| `UPSTREAM_DOWN_GRACE_SECONDS` | `600` | How long Gateway must report not-connected to IBKR, outside the reset window, before `ALERT_UPSTREAM_DOWN` (and the first relaunch, when relaunching is on). Not waited behind Gateway's dialog saying IBKR refused its saved session, unless the outage began inside the reset window or the grace was already skipped within the last hour. |
 | `UPSTREAM_RELAUNCH` | unset (auto) | Whether the controller relaunches a mode in `UPSTREAM_DOWN`. Unset: only when the login runs unattended (`TWOFACTOR_CODE` set). `yes` / `no` to force. |
 | `IBKR_RESET_WINDOWS` | `23:30-02:00` | IBKR's daily reset, `HH:MM-HH:MM`, comma-separated for regions with two. Inside it, the controller delays re-auth after a clean exit, ignores the bad-credentials log fingerprint, and doesn't count upstream disconnects. A window whose end is before its start crosses midnight. IBKR publishes Europe as 06:25-07:45 CET and APAC as 04:45-06:05 and 20:15-21:15 HKT. An unparseable value falls back to the default. |
 | `IBKR_RESET_TZ` | `America/New_York` | Time zone for `IBKR_RESET_WINDOWS` — the region hosting the account, not the container's `TIME_ZONE`. |
