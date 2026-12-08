@@ -76,6 +76,23 @@ Only versions that need operator attention are listed. If a version
 isn't listed, it contained only additive changes that don't require
 anything from you.
 
+### v0.20.0
+
+- **A Gateway that IBKR's weekly full re-authentication disconnects is
+  relaunched within about a minute, not after
+  `UPSTREAM_DOWN_GRACE_SECONDS`.** Nothing to do. When Gateway shows
+  its dialog saying IBKR refused its saved session ("The security
+  tokens associated with your login credentials have expired
+  (routinely) ..."), the check that sees it raises `ALERT_UPSTREAM_DOWN`
+  and `/health` turns 503 then, with a short `down_seconds` (30 or 60
+  in field reports, against the full grace before). With an unattended login
+  (`TWOFACTOR_CODE` set, or `UPSTREAM_RELAUNCH=yes`) the relaunch
+  follows at once. If you alert on `ALERT_UPSTREAM_DOWN`, expect it
+  earlier on those mornings.
+- The grace you set still applies to every other disconnect, to an
+  outage that began inside the reset window, and to a second refusal
+  within an hour of the first.
+
 ### v0.19.1
 
 - **`AUTO_RESTART_TIME` inside IBKR's reset window: a Gateway that kept
