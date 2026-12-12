@@ -41,9 +41,9 @@
 # from the same directory.
 
 ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
-ARG IB_GATEWAY_VERSION=10.50.1j
-ARG IB_GATEWAY_SHA256_X64=a4cccf173fbe0cc7c02d3c62914694d61e79856f68ec2adbe31e7a7a23aa173e
-ARG IB_GATEWAY_SHA256_ARM=04273cbcb0b36f673d6d226cb8bea97278c01c7199f4628ee84c22d3af57300f
+ARG IB_GATEWAY_VERSION=10.50.1k
+ARG IB_GATEWAY_SHA256_X64=252048f1a7e075d50e5efdb901cecfbfee4d6a1ba4a786237489bc1161f200f6
+ARG IB_GATEWAY_SHA256_ARM=efa39ed58b1d341a0ef04bc888ce8182af5a8fd83d708a4de74aa8a3a0fac55e
 ARG IB_GATEWAY_INSTALLER_URL=https://github.com/code-hustler-ft3d/ibg-controller/releases/download/build-inputs
 ARG IBC_URL=https://github.com/code-hustler-ft3d/ibg-controller/releases/download/build-inputs/IBCLinux-3.24.2.zip
 ARG IBC_SHA256=cc097ca1dfa75413a5fbe02e4743050af15f3308eb6a97c769b3cff9850c80c5
