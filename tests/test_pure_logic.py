@@ -886,6 +886,33 @@ class TestCcpLockoutStreak(unittest.TestCase):
         self.assertNotIn("concurrent IBKR session", output)
         self.assertNotIn("ALERT_CCP_PERSISTENT", output)
 
+    def test_ns_auth_start_after_authenticating_exits_early(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(os.path.join(tmpdir, "launcher.log"), "w") as f:
+                f.write("AuthTimeoutMonitor-CCP: activate\n")
+                f.write("Authenticating\n")
+                f.write("Received NS_AUTH_START\n")
+            with patch.object(gc, "JTS_CONFIG_DIR", tmpdir), \
+                 patch.object(gc.time, "sleep") as mock_sleep:
+                res = gc._detect_ccp_lockout(timeout=25)
+        self.assertFalse(res)
+        self.assertEqual(gc._ccp_lockout_streak, 0)
+        mock_sleep.assert_not_called()
+
+    def test_stale_ns_auth_start_before_authenticating_still_detects_lockout(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(os.path.join(tmpdir, "launcher.log"), "w") as f:
+                f.write("Received NS_AUTH_START\n")
+                f.write("AuthTimeoutMonitor-CCP: activate\n")
+                f.write("Authenticating\n")
+                f.write("AuthTimeoutMonitor-CCP: Timeout!\n")
+            with patch.object(gc, "JTS_CONFIG_DIR", tmpdir):
+                res = gc._detect_ccp_lockout(timeout=2)
+        self.assertTrue(res)
+        self.assertEqual(gc._ccp_lockout_streak, 1)
+
 
 class TestAlertJvmRestartExhausted(unittest.TestCase):
     """v0.4.9: after _JVM_RESTART_MAX_ATTEMPTS failed silent cool-down
@@ -4480,6 +4507,64 @@ class TestHandle2faWithPasskeyHandler(unittest.TestCase):
         self.assertEqual(c["typed"], [])
         self.assertEqual(c["auth_clicks"], [])
         self.assertGreaterEqual(c["consulted"], 1, "handler runs in the IB Key loop too")
+
+    def test_passkey_selector_gate_on_selects_passkey_then_presses_authenticate(self):
+        selector_dump = TestTwofaSelectorPresent.SELECTOR_DUMP
+        selected = []
+        clicked = []
+        dialog = [("dialog", "Second Factor Authentication", True)]
+
+        def _window_dump(_t=""):
+            return _PASSKEY_DIALOG if "OK" in clicked else selector_dump
+
+        with patch.object(gc, "TOTP_SECRET", ""), \
+             patch.object(gc, "_PASSKEY_AUTHENTICATE", True), \
+             patch.object(gc, "agent_windows", return_value=dialog), \
+             patch.object(gc, "agent_window", side_effect=_window_dump), \
+             patch.object(gc, "agent_jlist_select",
+                          side_effect=lambda _w, item: selected.append(item) or True), \
+             patch.object(gc, "agent_list", return_value=(set(), {"Authenticate >"})), \
+             patch.object(gc, "agent_click_in_window",
+                          side_effect=lambda _w, lbl: clicked.append(lbl) or True), \
+             patch.object(gc, "is_api_port_open", return_value=False), \
+             patch.object(gc, "_detect_passkey_flow", return_value=None), \
+             patch.object(gc, "_reset_ccp_backoff"), \
+             patch.object(gc, "time") as fake_time:
+            ticks = iter(range(0, 10_000_000, 3))
+            fake_time.monotonic.side_effect = lambda: next(ticks)
+            fake_time.sleep = lambda *_: None
+            with self.assertLogs(gc.log, level="INFO"):
+                result = gc.handle_2fa(object())
+
+        self.assertTrue(result)
+        self.assertEqual(selected, ["Passkey"])
+        self.assertEqual(clicked, ["OK", "Authenticate >"])
+
+    def test_passkey_selector_gate_off_leaves_device_selector_alone(self):
+        selector_dump = TestTwofaSelectorPresent.SELECTOR_DUMP
+        dialog = [("dialog", "Second Factor Authentication", True)]
+        win_seq = iter([dialog, dialog, []])
+        port_seq = iter([False, False, True])
+
+        with patch.object(gc, "TOTP_SECRET", ""), \
+             patch.object(gc, "_PASSKEY_AUTHENTICATE", False), \
+             patch.object(gc, "agent_windows", side_effect=lambda: next(win_seq, [])), \
+             patch.object(gc, "agent_window", return_value=selector_dump), \
+             patch.object(gc, "agent_jlist_select") as mock_select, \
+             patch.object(gc, "agent_click_in_window") as mock_click, \
+             patch.object(gc, "is_api_port_open", side_effect=lambda *a, **k: next(port_seq, True)), \
+             patch.object(gc, "_detect_passkey_flow", return_value=None), \
+             patch.object(gc, "_reset_ccp_backoff"), \
+             patch.object(gc, "time") as fake_time:
+            ticks = iter(range(0, 10_000_000, 3))
+            fake_time.monotonic.side_effect = lambda: next(ticks)
+            fake_time.sleep = lambda *_: None
+            with self.assertLogs(gc.log, level="INFO"):
+                result = gc.handle_2fa(object())
+
+        self.assertTrue(result)
+        mock_select.assert_not_called()
+        mock_click.assert_not_called()
 
 
 class TestPasskeyGateEnvParsing(unittest.TestCase):
