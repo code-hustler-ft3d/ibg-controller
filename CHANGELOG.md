@@ -4,6 +4,12 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Gateway 10.50.1k** (from 10.50.1j), IBKR's current `stable` build.
+
 ## [0.20.1] - 2026-12-08
 
 ### Changed
