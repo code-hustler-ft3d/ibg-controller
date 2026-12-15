@@ -2326,6 +2326,7 @@ def handle_2fa(app):
                 log.info(f"IB Key 2FA dialog detected: {two_fa_window}")
                 log.info("Waiting for IB Key mobile approval — "
                          "approve on your phone via the IB Key app")
+                passkey_device_selected = False
                 while time.monotonic() < deadline:
                     if is_api_port_open(api_port):
                         log.info("API port opened — IB Key approval succeeded")
@@ -2335,10 +2336,35 @@ def handle_2fa(app):
                         (t for _, t, _ in ws if TWOFA_WINDOW_SUBSTR in t), None)
                     still_there = current_title is not None
                     if still_there:
+                        if _PASSKEY_AUTHENTICATE and not passkey_device_selected:
+                            dump = agent_window(current_title)
+                            if _twofa_selector_present(dump):
+                                log.info("2FA device selector detected with PASSKEY_AUTHENTICATE=yes — selecting 'Passkey'")
+                                if agent_jlist_select(current_title, "Passkey"):
+                                    time.sleep(0.2)
+                                    if agent_click_in_window(current_title, "OK"):
+                                        log.info("Clicked OK on 2FA device selector for Passkey — waiting for Passkey prompt")
+                                        passkey_device_selected = True
+                                        time.sleep(1.0)
+                                        continue
                         passkey_result = _handle_passkey_prompt(current_title)
                         if passkey_result is not None:
                             return passkey_result
                     if not still_there:
+                        if passkey_device_selected:
+                            # Selector dialog may momentarily close while Passkey prompt opens
+                            time.sleep(1.0)
+                            ws2 = agent_windows()
+                            next_title = next(
+                                (t for _, t, _ in ws2 if TWOFA_WINDOW_SUBSTR in t), None)
+                            if next_title is not None:
+                                continue
+                            pk_hit = _detect_passkey_flow(ws2)
+                            if pk_hit is not None:
+                                log.info(
+                                    f"Passkey browser window detected after selector: "
+                                    f"{pk_hit!r} (windows={ws2})")
+                                return True
                         log.info("2FA dialog dismissed — IB Key approval "
                                  "detected, proceeding")
                         return True
@@ -3767,6 +3793,16 @@ def _detect_ccp_lockout(timeout=25):
         except (FileNotFoundError, PermissionError):
             time.sleep(1)
             continue
+
+        # Fast-path exit: once NS_AUTH_START appears after the latest
+        # Authenticating line, CCP accepted the login and 2FA is active —
+        # exit immediately instead of burning 25s while IBKR's 20s
+        # device-selector timer runs.
+        auth_pos_early = tail.rfind("Authenticating")
+        ns_pos_early = tail.rfind("NS_AUTH_START")
+        if ns_pos_early > auth_pos_early and auth_pos_early >= 0:
+            log.info("NS_AUTH_START detected in launcher.log — exiting CCP lockout wait early")
+            return False
 
         timeout_str = "AuthTimeoutMonitor-CCP: Timeout!"
         activate_str = "AuthTimeoutMonitor-CCP: activate"
