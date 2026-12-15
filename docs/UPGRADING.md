@@ -139,6 +139,15 @@ Only versions that need operator attention are listed. If a version
 isn't listed, it contained only additive changes that don't require
 anything from you.
 
+### v0.20.2
+
+If you followed the earlier bootstrap example and mounted a volume at
+`/home/ibgateway/Jts`, [move the settings to a separate volume](#gateway-settings-volumes)
+before upgrading. Otherwise the old Gateway may still run, or startup
+may fail with `JAVA_HEAP_SIZE` set. The new warning leaves your files
+in place. Deployments that already keep the installation and settings
+separate need no changes.
+
 ### v0.20.0
 
 - **A Gateway that IBKR's weekly full re-authentication disconnects is
