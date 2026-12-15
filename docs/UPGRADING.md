@@ -25,7 +25,81 @@ contract is "we won't break it *silently*", not "we won't break it".
 
 ## The upgrade workflow
 
-Same workflow regardless of how you deployed:
+### Gateway settings volumes
+
+Check the mounts before replacing a Docker container. Substitute your
+container name for `ibkr`.
+
+```bash
+docker inspect -f '{{range .Mounts}}{{println .Destination .Name}}{{end}}' ibkr
+```
+
+A mount over `/home/ibgateway/Jts` hides the image's Gateway installation.
+After an image upgrade the controller may start the old launcher, or
+startup may fail with `JAVA_HEAP_SIZE` set. A missing launcher warning
+also warrants checking any custom install path or version. If you
+already store settings separately and the installation is visible,
+keep your existing mounts.
+
+**Single mode with a named volume at Jts.** Pull or build the target
+image first. Back up the volume and save your deployment configuration
+and old image reference. Treat backups as sensitive because they can
+include session tokens.
+
+The example below stops the container and copies settings from the
+read-only source into an empty volume. Keep the original for rollback.
+Substitute your source volume name from the inspection above, a new
+destination name and your target image tag.
+
+```bash
+OLD=gateway-jts
+NEW=gateway-settings
+IMAGE=ghcr.io/code-hustler-ft3d/ibg-controller:vX.Y.Z
+docker image inspect "$IMAGE" >/dev/null &&
+docker volume inspect "$OLD" >/dev/null &&
+docker stop -t 90 ibkr &&
+docker volume create "$NEW" &&
+docker run --rm --network none --entrypoint bash \
+  --mount "type=volume,src=$OLD,dst=/old,readonly,volume-nocopy" \
+  --mount "type=volume,src=$NEW,dst=/home/ibgateway/settings" \
+  "$IMAGE" -ec '
+    dest=/home/ibgateway/settings
+    test -s /old/jts.ini || { echo "Missing source jts.ini"; exit 1; }
+    shopt -s dotglob nullglob
+    files=("$dest"/*)
+    [ "${#files[@]}" -eq 0 ] || { echo "Destination is not empty"; exit 1; }
+    for f in /old/*; do
+      case "${f##*/}" in ibgateway|jts.ini.tmpl) continue ;; esac
+      cp -a -- "$f" "$dest/"
+    done
+    cmp /old/jts.ini "$dest/jts.ini"
+  '
+```
+
+Continue only after a successful copy. Replace the old mount with
+`-v gateway-settings:/home/ibgateway/settings` and set
+`-e TWS_SETTINGS_PATH=/home/ibgateway/settings`. Use your actual new
+volume name. For a bind mount, copy the same settings into a separate
+host directory writable by UID 1000. See the
+[Compose example](BOOTSTRAP.md#persisting-the-right-state) for both layouts
+and how server overrides affect saved settings.
+
+**Dual mode.** Check both settings paths before removing any container.
+The defaults are `/home/ibgateway/Jts_live` and `/home/ibgateway/Jts_paper`,
+outside `Jts`. If separately persisted, keep those mounts and remove
+only the mount covering the installation. If they live in the container,
+stop it and use `docker cp -a` to save both directories before recreating
+it. Restore them as `Jts_live` and `Jts_paper` under a writable volume
+mounted at `/home/ibgateway/settings`. Set
+`TWS_SETTINGS_PATH=/home/ibgateway/settings/Jts` for this layout.
+
+After recreation, check the paths in the controller logs and verify
+each mode's settings and health. The launcher path should include the
+expected Gateway version. Keep backups until verification is complete.
+
+```bash
+docker logs ibkr 2>&1 | grep -E 'Gateway launcher:|Gateway config dir'
+```
 
 ### Docker image (built locally from source)
 
@@ -35,13 +109,11 @@ git fetch --tags
 git checkout vX.Y.Z                    # the tag you want
 make                                    # rebuild the agent jar + stage controller
 docker build -t ibg-controller:vX.Y.Z .
-docker rm -f ibkr && docker run -d \
-  --name ibkr \
-  --env-file /path/to/.env \
-  -p 127.0.0.1:4001:4001 \
-  -p 127.0.0.1:8080:8080 \
-  ibg-controller:vX.Y.Z
 ```
+
+Recreate the container with the new image and your existing deployment
+options, applying any mount changes above. Allow a clean shutdown with
+`docker stop -t 90 ibkr` before replacement.
 
 ### Release tarball (prebuilt)
 
@@ -57,18 +129,9 @@ docker restart ibkr
 
 ### Rollback
 
-`ibg-controller` keeps no on-disk state besides the readiness file
-`/tmp/gateway_ready*`, so rollback is just "redeploy the previous
-version":
-
-```bash
-git checkout v<previous>
-make && docker build -t ibg-controller:v<previous> . && docker rm -f ibkr && docker run ...
-```
-
-Your `.env` does not need to change on rollback. New env vars
-introduced in the release you're rolling back *from* get ignored
-when they're absent; env vars you already set stay honored.
+Stop the upgraded container cleanly. Redeploy the previous image with
+its saved environment and Gateway settings. If you changed the settings
+layout, restore the original mounts and `TWS_SETTINGS_PATH` together.
 
 ## Per-version notes
 

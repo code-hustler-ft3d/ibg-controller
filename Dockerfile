@@ -198,7 +198,10 @@ COPY scripts/healthcheck.sh ${HOME}/scripts/healthcheck.sh
 ENV CONTROLLER_HEALTH_SERVER_PORT=8080 \
     CONTROLLER_HEALTH_SERVER_HOST=0.0.0.0
 
-RUN chown -R 1000:1000 ${HOME} \
+# An empty named volume inherits this directory's ownership. Keep the
+# optional settings mount separate from the installation under Jts.
+RUN mkdir -p "${HOME}/settings" \
+ && chown -R 1000:1000 ${HOME} \
  && chmod 0755 ${HOME}/scripts/*.sh ${HOME}/scripts/gateway_controller.py \
  && chmod 0644 ${HOME}/gateway-input-agent.jar ${HOME}/Jts/jts.ini.tmpl
 

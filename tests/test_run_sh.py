@@ -31,6 +31,7 @@ import http.server
 import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -315,6 +316,73 @@ class TestWaitForControllers(unittest.TestCase):
 
 
 ANY_BASH = shutil.which("bash")
+
+
+@unittest.skipUnless(ANY_BASH, "needs bash")
+class TestGatewayInstall(unittest.TestCase):
+    """A reused Jts volume can expose a different set of launchers."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "Gateway install"
+
+    def install(self, version):
+        directory = self.root / "ibgateway" / version
+        directory.mkdir(parents=True)
+        launcher = directory / "ibgateway"
+        launcher.touch(mode=0o755)
+        (directory / "ibgateway.vmoptions").write_text("-Xmx768m\n")
+        return launcher
+
+    def warning(self, **overrides):
+        env = dict(PATH=os.environ["PATH"], TWS_PATH=str(self.root),
+                   TWS_MAJOR_VRSN="10.50.1k", IB_GATEWAY_VERSION="10.50.1k")
+        env.update(overrides)
+        script = ("set -Eeo pipefail\n" + _extract("warn_gateway_install")
+                  + "warn_gateway_install\necho continued\n")
+        r = subprocess.run([ANY_BASH, "-c", script], env=env, capture_output=True,
+                           text=True, timeout=5, check=True)
+        self.assertEqual(r.stdout, "continued\n")
+        return r.stderr
+
+    def test_reused_volume_warns_before_heap_setup(self):
+        # The real set_java_heap can terminate run.sh on the missing path.
+        self.assertRegex(Path(RUN_SH).read_text(), r"\nwarn_gateway_install\nset_java_heap\n")
+        old = self.install("10.50.1j")
+        for heap in ("", "1024"):
+            warning = self.warning(JAVA_HEAP_SIZE=heap)
+            self.assertIn("WARNING: Gateway 10.50.1k launcher", warning)
+            self.assertIn("TWS_SETTINGS_PATH", warning)
+        self.assertEqual(old.with_suffix(".vmoptions").read_text(), "-Xmx768m\n")
+
+    def test_expected_version_present_even_alongside_old_version(self):
+        self.install("10.50.1j")
+        self.install("10.50.1k")
+        for mode in ("live", "paper", "both"):
+            self.assertEqual(self.warning(TRADING_MODE=mode, JAVA_HEAP_SIZE="1024",
+                                          TWS_SETTINGS_PATH="/other/settings"), "")
+
+    def test_missing_or_nonexecutable_launcher(self):
+        self.assertIn("WARNING", self.warning())
+        self.install("10.50.1k").chmod(0o644)
+        self.assertIn("WARNING", self.warning())
+
+    def test_vmoptions_needed_only_with_heap_override(self):
+        self.install("10.50.1k").with_suffix(".vmoptions").unlink()
+        self.assertEqual(self.warning(), "")
+        self.assertIn("vmoptions", self.warning(JAVA_HEAP_SIZE="1024"))
+
+    def test_tws_and_unversioned_installations(self):
+        self.assertEqual(self.warning(GATEWAY_OR_TWS="TWS"), "")
+        self.assertEqual(self.warning(TWS_MAJOR_VRSN="", IB_GATEWAY_VERSION=""), "")
+
+    def test_diagnostic_does_not_echo_arbitrary_input(self):
+        warning = self.warning(TWS_MAJOR_VRSN="custom\nforged", JAVA_HEAP_SIZE="private")
+        self.assertIn("WARNING", warning)
+        self.assertNotIn("forged", warning)
+        self.assertNotIn("private", warning)
+
 
 # value -> the path run.sh takes: "yes" (ibg-controller), "no" (IBC) or
 # None (refused). Includes a value that differs from every default.

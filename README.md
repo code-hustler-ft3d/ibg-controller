@@ -299,7 +299,7 @@ real product.
 
 | Var | Notes |
 |---|---|
-| `TWS_SETTINGS_PATH` | Gateway settings dir; set per instance by `run.sh` in dual mode |
+| `TWS_SETTINGS_PATH` | Gateway settings directory. [Persist settings separately](docs/BOOTSTRAP.md#persisting-the-right-state) from the installation. Dual mode appends `_live` and `_paper`. |
 | `GATEWAY_WARM_STATE` | Optional dir copied into the settings dir before launch (seeds `jts.ini` + autorestart tokens) |
 | `GATEWAY_INPUT_AGENT_JAR` / `GATEWAY_INPUT_AGENT_SOCKET` | Agent jar / socket path overrides |
 | `CONTROLLER_READY_FILE` | Readiness signal file override |
