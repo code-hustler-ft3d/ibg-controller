@@ -4,6 +4,15 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Gateway 10.50.1k** (from 10.50.1j), IBKR's current `stable` build.
+- Startup warns if the expected Gateway launcher is unavailable or a
+  heap override needs a missing vmoptions file. If you mount the whole
+  `Jts` directory, [check your mounts before upgrading](docs/UPGRADING.md#gateway-settings-volumes).
+
 ## [0.20.1] - 2026-12-08
 
 ### Changed

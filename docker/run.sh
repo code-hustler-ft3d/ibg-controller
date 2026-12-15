@@ -418,6 +418,29 @@ start_process() {
 	fi
 }
 
+# A volume mounted over Jts can hide the new installation. Check once for
+# both modes, before set_java_heap tries to edit the versioned vmoptions.
+warn_gateway_install() {
+	local version="${TWS_MAJOR_VRSN:-$IB_GATEWAY_VERSION}"
+	local root="$TWS_PATH/ibgateway"
+	case "${GATEWAY_OR_TWS:-gateway}" in
+	[Tt][Ww][Ss]) return 0 ;;
+	esac
+	[ -n "$version" ] || return 0
+
+	local reason
+	if [ ! -f "$root/$version/ibgateway" ] || [ ! -x "$root/$version/ibgateway" ]; then
+		reason="launcher missing or not executable"
+	elif [ -n "${JAVA_HEAP_SIZE:-}" ] && [ ! -f "$root/$IB_GATEWAY_VERSION/ibgateway.vmoptions" ]; then
+		version="$IB_GATEWAY_VERSION"
+		reason="vmoptions missing for JAVA_HEAP_SIZE"
+	else
+		return 0
+	fi
+	[[ "$version" =~ ^[0-9]+(\.[0-9]+)*[a-z]?$ ]] || version="(configured version)"
+	echo ".> WARNING: Gateway $version $reason. A volume over Jts can hide the installation. Startup may fail or use another version. Mount settings separately with TWS_SETTINGS_PATH (docs/UPGRADING.md)." >&2
+}
+
 ###############################################################################
 #####		Common Start
 ###############################################################################
@@ -443,6 +466,7 @@ fi
 setup_ssh
 
 # Java heap size
+warn_gateway_install
 set_java_heap
 
 # start VNC server

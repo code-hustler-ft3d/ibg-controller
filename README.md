@@ -115,7 +115,7 @@ Deeper guides:
 | Requirement | Notes |
 |---|---|
 | Linux `amd64`/`arm64` | Ubuntu 26.04 base (since v0.17.0; 24.04 before); Python 3.14 in the image |
-| IB Gateway 10.x | Release images pin **10.50.1j** (IBKR's `stable` channel) |
+| IB Gateway 10.x | Release images pin **10.50.1k** (IBKR's `stable` channel) |
 | Python 3.10+ | Runtime; stdlib only, no pip installs |
 | JDK 17+ | Build time only — runtime uses the JRE bundled with Gateway |
 | `python3`, `matchbox-window-manager`, `curl` | The packages the controller needs in the image, besides Gateway's own and the start-up scripts' |
@@ -299,7 +299,7 @@ real product.
 
 | Var | Notes |
 |---|---|
-| `TWS_SETTINGS_PATH` | Gateway settings dir; set per instance by `run.sh` in dual mode |
+| `TWS_SETTINGS_PATH` | Gateway settings directory. [Persist settings separately](docs/BOOTSTRAP.md#persisting-the-right-state) from the installation. Dual mode appends `_live` and `_paper`. |
 | `GATEWAY_WARM_STATE` | Optional dir copied into the settings dir before launch (seeds `jts.ini` + autorestart tokens) |
 | `GATEWAY_INPUT_AGENT_JAR` / `GATEWAY_INPUT_AGENT_SOCKET` | Agent jar / socket path overrides |
 | `CONTROLLER_READY_FILE` | Readiness signal file override |

@@ -32,39 +32,37 @@ live and paper on different servers (e.g. live on
 
 ### 1. Run Gateway interactively via VNC and check its settings
 
-This is the most reliable. Spin up Gateway once with VNC enabled, click
-through the first-run wizard, log in successfully, then grab the generated
-`jts.ini`.
+Use a private env file with your Gateway credentials and
+`VNC_SERVER_PASSWORD`. Choose a fresh volume for this account. If you
+already persist the whole `Jts` directory, follow the
+[upgrade guide](UPGRADING.md#gateway-settings-volumes) first.
+These examples use an image that provides a writable
+`/home/ibgateway/settings` directory. On older images, ensure the
+mounted directory is writable by UID 1000 before starting Gateway.
 
 ```bash
-docker run --rm --platform linux/arm64 \
-    -e USE_IBG_CONTROLLER=no  \
-    -e TWS_USERID=... -e TWS_PASSWORD=... \
-    -e TRADING_MODE=live \
-    -e VNC_SERVER_PASSWORD=changeme \
+docker run --rm -d --name gateway-bootstrap \
+    --env-file /path/to/bootstrap.env \
+    -e USE_IBG_CONTROLLER=no -e TRADING_MODE=live \
+    -e TWS_SETTINGS_PATH=/home/ibgateway/settings \
     -p 127.0.0.1:5900:5900 \
-    -v gateway-jts:/home/ibgateway/Jts \
+    -v gateway-settings:/home/ibgateway/settings \
     ghcr.io/code-hustler-ft3d/ibg-controller:latest
 ```
 
-Connect with a VNC client to `localhost:5900`, log in manually (including
-2FA). After login, Gateway has written the server into
-`/home/ibgateway/Jts/jts.ini` (or `Jts_live/jts.ini` / `Jts_paper/jts.ini`
-for dual mode). Extract it:
+Connect to `localhost:5900` with a VNC client and complete login,
+including 2FA. Check the server and stop the container before starting
+another session.
 
 ```bash
-docker run --rm -v gateway-jts:/data alpine:latest cat /data/jts.ini | grep '^Peer='
+docker exec gateway-bootstrap grep '^Peer=' /home/ibgateway/settings/jts.ini
 # Peer=cdc1.ibllc.com:4001
+docker stop -t 90 gateway-bootstrap
 ```
 
-The host before `:4001` is your `TWS_SERVER`.
-
-Once you have it, shut down this interactive container and use the
-controller with:
-
-```bash
--e TWS_SERVER=cdc1.ibllc.com
-```
+The host before `:4001` is your `TWS_SERVER` if you need to bootstrap a
+new settings directory. To reuse this one, keep the same volume and
+settings path as shown [below](#persisting-the-right-state).
 
 ### 2. Check your IB Account Management portal
 
@@ -90,8 +88,8 @@ They will tell you. Same-day response usually.
 - **If you set `TWS_SERVER` to an unreachable hostname**: TCP connect
   fails, Gateway retries, eventually times out.
 
-All failure modes are visible in Gateway's own `launcher.log`, which
-lives at `/home/ibgateway/Jts/launcher.log` inside the running container.
+Check `launcher.log` in the Gateway settings directory. In the example
+above the path is `/home/ibgateway/settings/launcher.log`.
 
 ## If your first cold-start gets locked out by IBKR's rate limiter
 
@@ -153,31 +151,38 @@ in `launcher.log`; check the controller's own logs for the "stuck in
 
 ## Persisting the right state
 
-Once Gateway has authenticated once against the right server, it writes
-a `SupportsSSL` cache entry into `jts.ini` so subsequent startups skip
-the TLS negotiation entirely. **If you mount `/home/ibgateway/Jts` as a
-Docker volume**, this cache survives restarts and the controller doesn't
-need to re-bootstrap.
+Gateway saves its `SupportsSSL` cache in `jts.ini`. Persist the settings
+directory separately. A volume over `/home/ibgateway/Jts` also persists
+the Gateway installation and can hide a new version on upgrade.
+
+This Compose example reuses the volume from the VNC example. For a new
+installation, create it first with `docker volume create gateway-settings`.
+Use a separate volume for each independent deployment.
 
 ```yaml
 services:
   ib-gateway:
-    image: your-ib-gateway-image
+    image: ghcr.io/code-hustler-ft3d/ibg-controller:latest
+    env_file: /path/to/controller.env
     environment:
-      TWS_USERID: ...
-      TWS_PASSWORD: ...
       TRADING_MODE: live
-      TWS_SERVER: ndc1.ibllc.com    # one-time bootstrap hint
+      TWS_SETTINGS_PATH: /home/ibgateway/settings
     volumes:
-      - gateway-jts:/home/ibgateway/Jts
+      - gateway-settings:/home/ibgateway/settings
 
 volumes:
-  gateway-jts:
+  gateway-settings:
+    external: true
 ```
 
-With the volume in place, **`TWS_SERVER` is only strictly required on
-the very first run** — after that, the controller sees an existing
-`jts.ini` and leaves it alone, and Gateway reuses the cached state.
+For `TRADING_MODE: both`, use a dedicated volume at the same mount point
+and set `TWS_SETTINGS_PATH: /home/ibgateway/settings/Jts`. The entrypoint
+appends `_live` and `_paper`, keeping both directories inside the volume.
+A single-mode `jts.ini` at the volume root won't seed these directories.
+
+Omit `TWS_SERVER` and `TWS_SERVER_PAPER` when reusing saved settings.
+An explicit server tells the controller to rewrite the corresponding
+`jts.ini` on startup.
 
 ## Pre-seeding `SupportsSSL` manually
 
