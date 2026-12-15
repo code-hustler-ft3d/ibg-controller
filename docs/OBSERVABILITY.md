@@ -1030,6 +1030,13 @@ possible on that account: if it still offers Mobile Authenticator,
 make that the login method (same Secure Login System panel); otherwise
 log in attended via VNC. See issue #22.
 
+For the optional Passkey selector, check that both
+`PASSKEY_AUTHENTICATE=yes` and `TWOFA_DEVICE=Passkey` are set and
+`TWOFACTOR_CODE` is unset. A conflicting code setting, ambiguous selector
+or missing prompt after selection raises `ALERT_2FA_FAILED` and needs
+operator attention. A successful Authenticate click only hands off to
+the authenticator. Check for `MONITORING` to verify login.
+
 **Recommended debounce**: 15 min.
 
 ## Docker `HEALTHCHECK`
@@ -1093,7 +1100,7 @@ set `--no-healthcheck` at runtime or patch the Dockerfile.
 | `CLEAN_LOGOUT_TIMEOUT_SECONDS` | `15` | Seconds to wait for the Gateway JVM to exit after dispatching `WindowEvent.WINDOW_CLOSING` (the v0.5.6 clean-logout path). Gateway's WindowListener performs a CCP session-close, which can take a few seconds (network round-trip to IBKR + state flush). If this expires, the controller falls through to the SIGTERM path. Shorten (e.g. `7`) if Docker's `--stop-timeout` is tight; lengthen on slow-network hosts. Added v0.5.6. |
 | `CCP_LOCKOUT_MAX_JVM_RESTARTS` | `0` | Number of SIGKILL-capable JVM teardown cycles `_escalate_to_jvm_restart` will attempt before giving up. Default `0` = halt immediately and emit `ALERT_CCP_PERSISTENT_HALT` (v0.5.9's new behaviour; rationale: the retry loop can compound the lockout it's trying to clear by re-stranding slots on each teardown). Set to `5` to restore pre-v0.5.9 auto-retry behaviour. Supersedes the internal `_JVM_RESTART_MAX_ATTEMPTS` constant when set positive. Added v0.5.9. |
 | `AUTO_RESTART_ADOPT` | `yes` | When the Gateway JVM exits right after install4j's restarter ran (Gateway's own `AUTO_RESTART_TIME` restart), adopt the instance install4j brings up instead of launching a second one — no login, no second factor. `no` restores the always-relaunch behaviour that raced the restarter (issue #23). Added v0.9.0. |
-| `PASSKEY_AUTHENTICATE` | unset (`no`) | `yes` lets the controller press **Authenticate** on Gateway's passkey prompt; the WebAuthn ceremony itself must be completed by an authenticator you run alongside the container. Unset, a passkey prompt fails loudly (`ALERT_2FA_FAILED reason="passkey/WebAuthn 2FA flow …"`) as it has since v0.8.1. Added v0.10.0. |
+| `PASSKEY_AUTHENTICATE` | unset (`no`) | `yes` lets the controller press **Authenticate** on Gateway's passkey prompt. To select Passkey first, also set `TWOFA_DEVICE=Passkey` and leave `TWOFACTOR_CODE` unset. The WebAuthn ceremony itself must be completed by an authenticator you run alongside the container. Unset, a passkey prompt fails loudly (`ALERT_2FA_FAILED reason="passkey/WebAuthn 2FA flow …"`) as it has since v0.8.1. Added v0.10.0. |
 | `UPSTREAM_DOWN_GRACE_SECONDS` | `600` | How long Gateway must report not-connected to IBKR, outside the reset window, before `ALERT_UPSTREAM_DOWN` (and the first relaunch, when relaunching is on). Not waited behind Gateway's dialog saying IBKR refused its saved session, unless the outage began inside the reset window or the grace was already skipped within the last hour. |
 | `UPSTREAM_RELAUNCH` | unset (auto) | Whether the controller relaunches a mode in `UPSTREAM_DOWN`. Unset: only when the login runs unattended (`TWOFACTOR_CODE` set). `yes` / `no` to force. |
 | `IBKR_RESET_WINDOWS` | `23:30-02:00` | IBKR's daily reset, `HH:MM-HH:MM`, comma-separated for regions with two. Inside it, the controller delays re-auth after a clean exit, ignores the bad-credentials log fingerprint, and doesn't count upstream disconnects. A window whose end is before its start crosses midnight. IBKR publishes Europe as 06:25-07:45 CET and APAC as 04:45-06:05 and 20:15-21:15 HKT. An unparseable value falls back to the default. |

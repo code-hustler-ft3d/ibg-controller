@@ -195,6 +195,14 @@ real product.
   own is needed for them. See
   [#22](https://github.com/code-hustler-ft3d/ibg-controller/issues/22)
   and [#29](https://github.com/code-hustler-ft3d/ibg-controller/pull/29).
+- **IB Key and Passkey on the same account** (#117). If Gateway first
+  asks you to select a device, set both `PASSKEY_AUTHENTICATE=yes` and
+  `TWOFA_DEVICE=Passkey` and leave `TWOFACTOR_CODE` unset. This explicitly
+  permits switching methods. The controller selects Passkey once on the
+  English device selector, then waits for the Authenticate prompt.
+  The external authenticator still has to complete WebAuthn. Tested with
+  a simulated selector. Confirm the method on your account before
+  relying on it for unattended login.
 - **Accounts with more than one method**: Gateway pre-picks one, and
   the dialog shape varies by account — some get a code dialog
   defaulted to one method, others a device-selector list. The
@@ -242,7 +250,7 @@ real product.
 | `TWOFACTOR_CODE` | The **base32 secret** from IBKR's Mobile Authenticator enrolment — not a generated six-digit code. Validated at startup; a wrong-shaped value exits with `ALERT_2FA_FAILED reason="TWOFACTOR_CODE is not a base32 secret"`. Leave unset for IB Key push. |
 | `TWS_PASSWORD_FILE`, `TWOFACTOR_CODE_FILE` | Docker-secrets variants: read the value from a file |
 | `TRADING_MODE` | `live`, `paper` (default), or `both`. In `both`, a mode that fails to log in relaunches its own Gateway up to three times without touching the other. If that fails, live takes priority: a dead live controller stops the container so its restart policy brings both back, while a dead paper controller leaves live running and waits for the next restart. Run two single-mode containers if the modes must stay fully independent. |
-| `TWOFA_DEVICE` | Multi-method accounts only: names the method `TWOFACTOR_CODE` satisfies (default `Mobile Authenticator app`). Matched against Gateway's device list without regard to case or spacing; if nothing matches, the log lists the entries it found. Ignored on single-method accounts. **Setting this rarely makes a two-method account work unattended** — on most accounts we've seen, IBKR kicks the session when the method is switched mid-login. See [2FA](#2fa). |
+| `TWOFA_DEVICE` | On accounts with multiple methods, `Passkey` opts into the selector with `PASSKEY_AUTHENTICATE=yes` and no `TWOFACTOR_CODE`. For TOTP this names the method `TWOFACTOR_CODE` satisfies (default `Mobile Authenticator app`). Matched against Gateway's device list without regard to case or spacing; if nothing matches, the log lists the entries it found. Ignored on single-method accounts. **Setting this rarely makes a two-method account work unattended** — on most accounts we've seen, IBKR kicks the session when the method is switched mid-login. See [2FA](#2fa). |
 | `PASSKEY_AUTHENTICATE` | `yes` makes the controller press **Authenticate** on Gateway's passkey prompt; an authenticator running alongside the container completes the WebAuthn ceremony. Unset, a passkey prompt fails loudly. Needs an amd64 base; see [2FA](#2fa). |
 
 ### Connection

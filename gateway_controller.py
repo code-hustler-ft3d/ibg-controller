@@ -1978,7 +1978,90 @@ def _passkey_prompt_present(window_dump):
     return "use your passkey device" in " ".join((window_dump or "").casefold().split())
 
 
-def _handle_passkey_prompt(title):
+_PASSKEY_SELECTOR_TITLE = "Second Factor Authentication"
+
+
+def _passkey_device_configured():
+    return os.environ.get("TWOFA_DEVICE", "").strip().casefold() == "passkey"
+
+
+def _passkey_selector_requested():
+    # Permission to press Authenticate on an existing prompt does not by
+    # itself authorize switching away from the account's default device.
+    return _PASSKEY_AUTHENTICATE and not TOTP_SECRET and _passkey_device_configured()
+
+
+def _passkey_selector_visible(dump):
+    """Require one visible modal selector before a title-scoped action."""
+    lines = (dump or "").splitlines()
+    if not lines or lines[0] != "OK" or lines[-1] != "END":
+        return False
+    headers = [line for line in lines if line.startswith("=== window=")]
+    if (len(headers) != 1 or not headers[0].startswith(
+            f"=== window={_PASSKEY_SELECTOR_TITLE} type=")
+            or not headers[0].endswith(" modal=true ===")):
+        return False
+    return (any('text="Select second factor device"' in line and
+                not line.endswith((" hidden", " disabled")) for line in lines)
+            and not _passkey_prompt_present(dump))
+
+
+def _select_passkey(deadline):
+    """Select once, then wait through a dialog gap for the actual prompt."""
+    title = _PASSKEY_SELECTOR_TITLE
+    if not agent_jlist_select(title, "Passkey"):
+        log.error('ALERT_2FA_FAILED mode=%s reason="JLIST_SELECT on 2FA device selector failed"',
+                  TRADING_MODE)
+        if _last_jlist_response.startswith("ERR jlist_item_"):
+            return _fail_2fa_needs_operator()
+        return False
+    # Check the rendered label too. An internal model ID can differ from it.
+    selected = _last_jlist_response.removeprefix("OK selected=").strip()
+    if (selected.casefold() != "passkey" or
+            not _passkey_selector_visible(agent_window(title)) or
+            time.monotonic() >= deadline):
+        log.error("Passkey selector changed before confirmation. Refusing OK.")
+        return False
+    if not agent_click_in_window(title, "OK"):
+        log.error('ALERT_2FA_FAILED mode=%s reason="CLICK_IN_WIN OK on 2FA device selector failed"',
+                  TRADING_MODE)
+        return False
+    log.info("Selected Passkey. Waiting for the Authenticate prompt.")
+    while time.monotonic() < deadline:
+        if is_api_port_open(api_port_for_mode()):
+            return True
+        # Look only for the prompt. Do not submit a lingering selector again.
+        dump = agent_window(title)
+        if time.monotonic() >= deadline:
+            break
+        result = _handle_passkey_prompt(title, dump)
+        if result is not None:
+            return result
+        time.sleep(0.5)
+    log.error('ALERT_2FA_FAILED mode=%s reason="Passkey prompt missing after device selection"',
+              TRADING_MODE)
+    return _fail_2fa_needs_operator()
+
+
+def _handle_passkey_dialog(title, deadline):
+    dump = agent_window(title)
+    if _passkey_device_configured() and _twofa_selector_present(dump):
+        # Do not let a conflicting device setting reach the TOTP selector.
+        if TOTP_SECRET:
+            log.error('ALERT_2FA_FAILED mode=%s reason="TWOFA_DEVICE=Passkey conflicts '
+                      'with TWOFACTOR_CODE on the device selector"', TRADING_MODE)
+            return _fail_2fa_needs_operator()
+        if not _PASSKEY_AUTHENTICATE:
+            return None
+        if title != _PASSKEY_SELECTOR_TITLE or not _passkey_selector_visible(dump):
+            log.error('ALERT_2FA_FAILED mode=%s reason="Ambiguous or inactive Passkey selector"',
+                      TRADING_MODE)
+            return _fail_2fa_needs_operator()
+        return _select_passkey(deadline)
+    return _handle_passkey_prompt(title, dump)
+
+
+def _handle_passkey_prompt(title, dump):
     """Return None if absent, or whether an Authenticate click was accepted.
 
     Gateway 10.50's J is a JButton subclass. Use the original agent's
@@ -1986,7 +2069,6 @@ def _handle_passkey_prompt(title):
     accessible names, whereas WINDOW strips HTML and collapses whitespace.
     A successful request only starts the ceremony; it is not login success.
     """
-    dump = agent_window(title)
     if not _passkey_prompt_present(dump):
         return None
     log.info("Passkey prompt detected in %r: Use your Passkey device", title)
@@ -2026,13 +2108,11 @@ def _handle_passkey_prompt(title):
         log.info(
             "Passkey Authenticate click accepted by agent; no further clicks "
             "in this attempt. WebAuthn completion is outside this handler.")
-        # The dialog can remain open during the ceremony. Its status/button
-        # state is more useful than assuming the whole window must disappear.
+        # The window can remain open during WebAuthn. Keep dialog contents
+        # out of the normal log, even when the agent can still inspect it.
         time.sleep(0.5)
         after = agent_window(title)
-        if after and after.startswith("OK"):
-            log.info("Passkey post-click dialog state:\n%s", after)
-        else:
+        if not (after and after.startswith("OK")):
             log.warning("Passkey click accepted, but UI verification unavailable")
         return True
 
@@ -2192,7 +2272,9 @@ def handle_2fa(app):
     _twofa_needs_operator = False
 
     ib_key_mode = not TOTP_SECRET
-    if ib_key_mode:
+    if _passkey_selector_requested():
+        log.info("Watching for the Passkey device selector or Authenticate prompt")
+    elif ib_key_mode:
         log.info("No TWOFACTOR_CODE set — will watch for IB Key push dialog if it appears")
 
     # v0.7.0 (issue #7): the method we can satisfy. On a multi-method
@@ -2281,7 +2363,7 @@ def handle_2fa(app):
         # Inspect the generic dialog before classifying it as TOTP/IB Key
         # or rejecting a separately titled passkey/browser window.
         if two_fa_window is not None:
-            passkey_result = _handle_passkey_prompt(two_fa_window[1])
+            passkey_result = _handle_passkey_dialog(two_fa_window[1], deadline)
             if passkey_result is not None:
                 return passkey_result
 
@@ -2335,7 +2417,7 @@ def handle_2fa(app):
                         (t for _, t, _ in ws if TWOFA_WINDOW_SUBSTR in t), None)
                     still_there = current_title is not None
                     if still_there:
-                        passkey_result = _handle_passkey_prompt(current_title)
+                        passkey_result = _handle_passkey_dialog(current_title, deadline)
                         if passkey_result is not None:
                             return passkey_result
                     if not still_there:
@@ -2612,7 +2694,7 @@ def handle_2fa(app):
                 windows = agent_windows()
                 for type_, title, modal in windows:
                     if TWOFA_WINDOW_SUBSTR in title:
-                        passkey_result = _handle_passkey_prompt(title)
+                        passkey_result = _handle_passkey_dialog(title, deadline)
                         if passkey_result is not None:
                             return passkey_result
                         if not TOTP_SECRET:
@@ -3765,23 +3847,12 @@ def _detect_ccp_lockout(timeout=25):
                 f.seek(max(0, size - 4096))
                 tail = f.read()
         except (FileNotFoundError, PermissionError):
-            time.sleep(1)
-            continue
+            tail = ""
 
-        timeout_str = "AuthTimeoutMonitor-CCP: Timeout!"
-        activate_str = "AuthTimeoutMonitor-CCP: activate"
-        if timeout_str in tail:
-            timeout_pos = tail.rfind(timeout_str)
-            activate_pos = tail.rfind(activate_str)
-
-            # Stale detection: if a NEW auth cycle started (activate)
-            # AFTER the Timeout!, the Timeout! is from a previous
-            # attempt and the current one is still in progress. Keep
-            # polling — don't false-positive.
-            if activate_pos > timeout_pos:
-                time.sleep(1)
-                continue
-
+        timeout_pos = tail.rfind("AuthTimeoutMonitor-CCP: Timeout!")
+        activate_pos = tail.rfind("AuthTimeoutMonitor-CCP: activate")
+        # A later activation makes a previous attempt's timeout stale.
+        if timeout_pos >= 0 and timeout_pos > activate_pos:
             # Check if NS_AUTH_START appeared AFTER the most recent
             # "Authenticating" line. If it did, auth progressed past
             # the CCP check and the timeout is a different failure.
@@ -3818,6 +3889,12 @@ def _detect_ccp_lockout(timeout=25):
                     "slot; IBKR Client Portal (web) does NOT kick the "
                     "slot\"")
             return True
+        # A selector can expire before this wait ends (#117). Only yield to
+        # the live selector, never to a previous attempt's NS_AUTH_START.
+        if (_passkey_selector_requested() and
+                _passkey_selector_visible(agent_window(_PASSKEY_SELECTOR_TITLE))):
+            log.info("Passkey device selector visible during CCP wait")
+            return False
         time.sleep(1)
     return False
 

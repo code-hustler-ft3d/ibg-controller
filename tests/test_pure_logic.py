@@ -4482,6 +4482,131 @@ class TestHandle2faWithPasskeyHandler(unittest.TestCase):
         self.assertGreaterEqual(c["consulted"], 1, "handler runs in the IB Key loop too")
 
 
+class TestPasskeySelector(unittest.TestCase):
+    title = "Second Factor Authentication"
+    selector = "OK\n" + TestTwofaSelectorPresent.SELECTOR_DUMP + "END\n"
+
+    def setUp(self):
+        self.now = 0
+        self.dump = self.selector
+        self.windows = [("JDialog", self.title, True)]
+        self.requests = []
+        self.selected = "OK selected=Passkey"
+        self.after_ok = ""
+        self.prompt_at = None
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.logfile = os.path.join(tmp.name, "launcher.log")
+        settings = patch.dict(os.environ, TWOFA_DEVICE="Passkey", TWOFA_EXIT_INTERVAL="8")
+        settings.start()
+        self.addCleanup(settings.stop)
+        clock = MagicMock()
+        clock.monotonic.side_effect = lambda: self.now
+        clock.sleep.side_effect = self.advance
+        patches = patch.multiple(
+            gc, time=clock, JTS_CONFIG_DIR=tmp.name, _PASSKEY_AUTHENTICATE=True,
+            TOTP_SECRET="", _ccp_lockout_streak=0, _twofa_needs_operator=False,
+            _last_jlist_response="", agent_windows=lambda: self.windows,
+            agent_window=lambda title: self.dump, is_api_port_open=lambda port: False,
+            _agent_request=self.request)
+        patches.start()
+        self.addCleanup(patches.stop)
+
+    def advance(self, seconds):
+        self.now += seconds
+        if self.prompt_at is not None and self.now >= self.prompt_at:
+            self.dump = _PASSKEY_DIALOG
+
+    def request(self, command):
+        self.requests.append(command)
+        if command.startswith("JLIST_SELECT "):
+            return self.selected
+        if command.endswith("|OK"):
+            self.dump = self.after_ok
+        return "OK"
+
+    def test_live_selector_shortens_wait_then_survives_gap(self):
+        self.assertFalse(gc._detect_ccp_lockout())
+        self.assertEqual(self.now, 0)
+        self.prompt_at = 3
+        self.assertTrue(gc.handle_2fa(None))
+        self.assertEqual(self.requests, [
+            f"JLIST_SELECT {self.title}|Passkey", f"CLICK_IN_WIN {self.title}|OK",
+            f"CLICK_IN_WIN {self.title}|Authenticate >"])
+
+    def test_old_log_cannot_shortcut_new_attempt(self):
+        self.dump = ""
+        with open(self.logfile, "w") as f:
+            f.write("Authenticating\nNS_AUTH_START\nAuthTimeoutMonitor-CCP: activate\n")
+        def tick(seconds):
+            self.advance(seconds)
+            if self.now == 2:
+                with open(self.logfile, "a") as f:
+                    f.write("Authenticating\nAuthTimeoutMonitor-CCP: Timeout!\n")
+        gc.time.sleep.side_effect = tick
+        self.assertTrue(gc._detect_ccp_lockout())
+        self.assertEqual(gc._ccp_lockout_streak, 1)
+        self.assertEqual(self.now, 2)
+
+    def test_timeout_wins_even_with_a_selector(self):
+        with open(self.logfile, "w") as f:
+            f.write("Authenticating\nAuthTimeoutMonitor-CCP: Timeout!\n")
+        self.assertTrue(gc._detect_ccp_lockout())
+        self.assertFalse(self.requests)
+
+    def test_existing_configurations_do_not_probe_or_select(self):
+        for gate, secret, device in [(False, "", "Passkey"), (True, "", ""),
+                                     (True, "", "IB Key"), (True, _RFC_SEED, "Mobile Authenticator app")]:
+            with self.subTest(gate=gate, device=device), \
+                 patch.object(gc, "_PASSKEY_AUTHENTICATE", gate), \
+                 patch.object(gc, "TOTP_SECRET", secret), \
+                 patch.dict(os.environ, TWOFA_DEVICE=device):
+                with patch.object(gc, "agent_window") as probe:
+                    self.assertFalse(gc._detect_ccp_lockout(timeout=2))
+                    probe.assert_not_called()
+                self.assertIsNone(gc._handle_passkey_dialog(self.title, 10))
+                self.assertFalse(self.requests)
+
+    def test_conflicting_totp_does_not_select_or_type(self):
+        with patch.object(gc, "TOTP_SECRET", _RFC_SEED), \
+             patch.object(gc, "agent_settext_in_window") as type_code:
+            self.assertFalse(gc.handle_2fa(None))
+            type_code.assert_not_called()
+        self.assertTrue(gc._twofa_needs_operator)
+        self.assertFalse(self.requests)
+
+    def test_failed_ok_is_not_retried(self):
+        with patch.object(gc, "agent_click_in_window", return_value=False) as click:
+            self.assertFalse(gc.handle_2fa(None))
+            click.assert_called_once_with(self.title, "OK")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_no_second_selection_or_false_approval(self):
+        for self.after_ok in ("", self.selector):
+            self.dump, self.now, self.requests = self.selector, 0, []
+            self.assertFalse(gc.handle_2fa(None))
+            self.assertEqual(len(self.requests), 2)
+            self.assertTrue(gc._twofa_needs_operator)
+
+    def test_rejects_ambiguous_inactive_and_partial_windows(self):
+        for self.dump in (self.selector * 2, self.selector.replace("modal=true", "modal=false"),
+                          self.selector.replace('device"', 'device" hidden'), self.selector[:-5]):
+            self.assertFalse(gc.handle_2fa(None))
+            self.assertFalse(self.requests)
+
+    def test_no_confirmation_after_failed_or_mismatched_selection(self):
+        for self.selected in ("ERR jlist_item_not_found", "ERR jlist_item_ambiguous",
+                              "OK selected=IB Key"):
+            self.requests.clear()
+            self.assertFalse(gc.handle_2fa(None))
+            self.assertEqual(self.requests, [f"JLIST_SELECT {self.title}|Passkey"])
+
+    def test_no_confirmation_after_window_changes(self):
+        with patch.object(gc, "agent_window", side_effect=[self.selector, _TOTP_DIALOG]):
+            self.assertFalse(gc.handle_2fa(None))
+        self.assertEqual(self.requests, [f"JLIST_SELECT {self.title}|Passkey"])
+
+
 class TestPasskeyGateEnvParsing(unittest.TestCase):
     def test_default_off(self):
         self.assertIs(gc._coerce_yes_no("") is True, False)

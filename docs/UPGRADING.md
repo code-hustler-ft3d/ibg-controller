@@ -139,6 +139,15 @@ Only versions that need operator attention are listed. If a version
 isn't listed, it contained only additive changes that don't require
 anything from you.
 
+### Unreleased
+
+If Gateway offers both IB Key and Passkey, the controller can select
+Passkey before pressing Authenticate. Set `TWOFA_DEVICE=Passkey` and
+`PASSKEY_AUTHENTICATE=yes`, with `TWOFACTOR_CODE` unset. A TOTP secret
+combined with `TWOFA_DEVICE=Passkey` stops automation at the selector.
+If Gateway goes straight to the Passkey prompt, keep your existing
+[Passkey configuration](../README.md#2fa).
+
 ### v0.20.2
 
 If you followed the earlier bootstrap example and mounted a volume at
