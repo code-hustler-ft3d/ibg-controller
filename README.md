@@ -94,14 +94,10 @@ services:
       # ... your other env vars
 ```
 
-**One 2FA method only.** If your IBKR account has both IB Key and
-Mobile Authenticator enabled, unattended login fails. Gateway
-pre-selects IB Key and issues its challenge as the dialog opens, so
-switching to Mobile Authenticator starts a second session and IBKR
-kicks the first one, leaving a "Re-login is required" box on screen.
-Remove the method you don't automate in Client Portal → Settings →
-User Settings → Security → Secure Login System. The alternatives, all
-of which need a human at login time, are in [2FA](#2fa).
+**Using more than one 2FA method?** Test a full login while you can
+watch Gateway before relying on unattended startup. Accounts with both
+IB Key and Mobile Authenticator have seen "Re-login is required" after
+device selection. See [2FA](#2fa) for settings and fallback options.
 
 Deeper guides:
 
@@ -127,7 +123,7 @@ Deeper guides:
 | Paper / live / dual-mode cold start | ✅ verified | ⚠️ code in place | dual mode = two isolated JVMs |
 | TOTP 2FA (single method) | ✅ verified | ⚠️ code in place | |
 | IB Key push 2FA | ✅ wait mode | ✅ wait mode | waits for you to approve on the phone |
-| Multi-method 2FA | ⚠️ needs one method | ⚠️ needs one method | both dialog shapes are detected and driven, but IBKR kicks the session on most accounts we've seen when the method is switched mid-login; run a single method, see [2FA](#2fa) |
+| Multi-method 2FA | ⚠️ simulated | ⚠️ untested | Early selection tested with Swing dialogs. Verify a full login on your account. See [2FA](#2fa). |
 | Passkey prompt (`PASSKEY_AUTHENTICATE=yes`) | ⚠️ contributor-validated | ⚠️ untested | presses Authenticate; your authenticator completes WebAuthn; amd64 only; see [2FA](#2fa) |
 | Existing-session dialog | ✅ verified | ⚠️ code in place | also answered when it appears after the TOTP code (v0.16.0, unit-tested) |
 | Post-login config (`READ_ONLY_API`, `BYPASS_ORDER_PRECAUTIONS`, `TWS_MASTER_CLIENT_ID`, auto logoff/restart times) | ✅ verified | ⚠️ untested | `BYPASS_ORDER_PRECAUTIONS` (v0.16.2) and selecting Auto restart with Gateway's notice (v0.16.1): run on a paper 10.50.1f Gateway; the AM button: unit-tested |
@@ -203,31 +199,24 @@ real product.
   The external authenticator still has to complete WebAuthn. Tested with
   a simulated selector. Confirm the method on your account before
   relying on it for unattended login.
-- **Accounts with more than one method**: Gateway pre-picks one, and
-  the dialog shape varies by account — some get a code dialog
-  defaulted to one method, others a device-selector list. The
-  controller detects both shapes. If the pre-pick doesn't match
-  `TWOFACTOR_CODE` it selects the right device where the dialog allows
-  it, and otherwise fails loudly (`ALERT_2FA_FAILED`) with the fix in
-  the log — it never types the code into the wrong method. The switch
-  itself rarely survives: the pre-selected method's challenge is
-  already in flight when the selector opens, so choosing another one
-  starts a second session and IBKR kicks the first, which is the
-  "Re-login is required" box in
-  [#37](https://github.com/code-hustler-ft3d/ibg-controller/issues/37)
-  (`COMPETE: session kicked out` in Gateway's `launcher.log`) and the
-  server-side rejection in
-  [#20](https://github.com/code-hustler-ft3d/ibg-controller/issues/20).
-  **The fix is to run one method:** remove the one you don't automate
-  in Client Portal → Settings → User Settings → Security → Secure
-  Login System, and Gateway stops showing the selector altogether.
-  In our experience deleting the IBKR Mobile app from the phone also
-  deactivates IB Key, since it's device-bound — but confirm Mobile
-  Authenticator logs you in first, or you can lock yourself out of the
-  portal. If you can't change the account today, both
-  remaining options need you at login: leave `TWOFACTOR_CODE` unset
-  and approve the IB Key push on your phone, or finish the login over
-  VNC. Background:
+- **IB Key and Mobile Authenticator on the same account.** With
+  `TWOFACTOR_CODE` set, the controller looks for the English device
+  selector during the initial 25-second lockout check. When it appears,
+  the controller selects `Mobile Authenticator app` (or `TWOFA_DEVICE`)
+  and waits for a matching code prompt. A login that goes directly to a
+  code prompt follows the existing path. Earlier versions sometimes saw
+  "Re-login is required" after selecting a device. Whether earlier
+  selection resolves those failures on real TOTP accounts is still open.
+  If you see `ALERT_2FA_FAILED`, verify the device name and watch the
+  login over VNC. A single method avoids the selector. Keep a working
+  way to access your account while testing.
+- **Reusing a saved device choice.** Gateway can skip the selector
+  after a successful selection. Persist `TWS_SETTINGS_PATH` and omit
+  `TWS_SERVER` and `TWS_SERVER_PAPER` when reusing a working
+  `jts.ini`. Those overrides regenerate the file at startup. A warm-state
+  copy containing an older `jts.ini` can also replace the saved choice.
+  See [persisting settings](docs/BOOTSTRAP.md#persisting-the-right-state).
+  See also [#117](https://github.com/code-hustler-ft3d/ibg-controller/pull/117),
   [#7](https://github.com/code-hustler-ft3d/ibg-controller/issues/7),
   [#20](https://github.com/code-hustler-ft3d/ibg-controller/issues/20),
   [#33](https://github.com/code-hustler-ft3d/ibg-controller/issues/33),
@@ -250,7 +239,7 @@ real product.
 | `TWOFACTOR_CODE` | The **base32 secret** from IBKR's Mobile Authenticator enrolment — not a generated six-digit code. Validated at startup; a wrong-shaped value exits with `ALERT_2FA_FAILED reason="TWOFACTOR_CODE is not a base32 secret"`. Leave unset for IB Key push. |
 | `TWS_PASSWORD_FILE`, `TWOFACTOR_CODE_FILE` | Docker-secrets variants: read the value from a file |
 | `TRADING_MODE` | `live`, `paper` (default), or `both`. In `both`, a mode that fails to log in relaunches its own Gateway up to three times without touching the other. If that fails, live takes priority: a dead live controller stops the container so its restart policy brings both back, while a dead paper controller leaves live running and waits for the next restart. Run two single-mode containers if the modes must stay fully independent. |
-| `TWOFA_DEVICE` | On accounts with multiple methods, `Passkey` opts into the selector with `PASSKEY_AUTHENTICATE=yes` and no `TWOFACTOR_CODE`. For TOTP this names the method `TWOFACTOR_CODE` satisfies (default `Mobile Authenticator app`). Matched against Gateway's device list without regard to case or spacing; if nothing matches, the log lists the entries it found. Ignored on single-method accounts. **Setting this rarely makes a two-method account work unattended** — on most accounts we've seen, IBKR kicks the session when the method is switched mid-login. See [2FA](#2fa). |
+| `TWOFA_DEVICE` | On accounts with multiple methods, `Passkey` opts into the selector with `PASSKEY_AUTHENTICATE=yes` and no `TWOFACTOR_CODE`. For TOTP this names the method `TWOFACTOR_CODE` satisfies (default `Mobile Authenticator app`). Matched against Gateway's device list without regard to case or spacing; if nothing matches, the log lists the entries it found. Ignored on single-method accounts. See [2FA](#2fa). |
 | `PASSKEY_AUTHENTICATE` | `yes` makes the controller press **Authenticate** on Gateway's passkey prompt; an authenticator running alongside the container completes the WebAuthn ceremony. Unset, a passkey prompt fails loudly. Needs an amd64 base; see [2FA](#2fa). |
 
 ### Connection
@@ -446,9 +435,8 @@ the socket in `GATEWAY_INPUT_AGENT_SOCKET` exists, and
 `/tmp/jvm_console_${TRADING_MODE}.log` for agent boot errors.
 
 **Container stays up but never becomes ready, log says `HALTED`.**
-Deliberate. A 2FA failure that only you can clear — two methods on the
-account, a `TWOFA_DEVICE` that matches nothing, a passkey prompt
-without `PASSKEY_AUTHENTICATE` — stops the controller instead of
+Deliberate. A 2FA failure that only you can clear — a `TWOFA_DEVICE`
+that matches nothing, a passkey prompt without `PASSKEY_AUTHENTICATE` — stops the controller instead of
 exiting, because exiting lets Docker restart it and re-run the same
 failing login every few minutes. The `ALERT_2FA_FAILED` line above the
 halt says what to fix. VNC stays reachable, and if you finish the

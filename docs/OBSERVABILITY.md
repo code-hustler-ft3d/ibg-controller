@@ -973,26 +973,18 @@ ALERT_2FA_FAILED mode=live reason="TWOFACTOR_CODE is not a base32 secret" remedi
    before this alert lists the entries the list contains (`have=[…]`),
    and a `TWOFA_DEVICE` differing from an entry only in case or spacing
    is matched.
-7. (v0.8.0, #20/#21) The device was selected and OK clicked, but no
-   "Enter <method> code" prompt appeared within 15s — expect this
-   reason on multi-method accounts whose default method isn't the one
-   `TWOFACTOR_CODE` satisfies. Issue #37 (Gateway 10.45.1j) shows the
-   mechanism: the pre-selected method's challenge is already in flight
-   when the selector opens, so the switch starts a second auth session
-   and IBKR kicks the first — `COMPETE: session kicked out` and
-   `Disconnect all farms due to competing session` in `launcher.log`,
-   and a "Re-login is required" modal on screen. The controller does
-   not press Re-login: on the #20 account the chosen method did not
-   survive the re-login, so clicking it would loop fresh auth attempts
-   into IBKR's rate limiter.
-8. (v0.8.1, #22) A passkey/WebAuthn login flow was detected — IBKR
-   routed the login to a browser (jxbrowser) expecting a hardware
-   security key instead of the TOTP dialog. A headless container can't
-   satisfy that, so unattended login isn't possible. Forced on some
-   regions (Hong Kong, Japan as of 2026-08). The controller does not
-   drive the ceremony — emulating a WebAuthn authenticator is out of
-   scope for this tool (and can't run on arm64, which ships no
-   jxbrowser build).
+7. The controller confirmed the device but saw no code prompt within
+   15 seconds, or the prompt disappeared before entry. If Gateway shows
+   "Re-login is required", check `launcher.log` for `Timeout!`, a second
+   authentication attempt and `COMPETE` in that order. A competing
+   session error alone does not identify the cause. The controller
+   leaves Re-login alone to avoid repeating the failed login (#20, #37).
+   It also refuses to confirm an ambiguous or changing selector.
+8. Gateway requested Passkey authentication and the controller could
+   not hand off to an external authenticator. The controller can press
+   Authenticate on a recognized prompt when enabled. It cannot complete
+   WebAuthn itself. The embedded browser requires amd64. See
+   [Passkey setup](../README.md#2fa).
 
 9. (v0.10.0, #7 follow-up) **At startup, before any login**: `TWOFACTOR_CODE`
    is set but is not a base32 secret — typically a six-digit *generated*
@@ -1007,16 +999,12 @@ from IBKR's Mobile Authenticator enrolment in `TWOFACTOR_CODE` (or
 `TWOFACTOR_CODE_FILE`) and restart; for reasons 1–4, connect via VNC
 (`vnc://<container-host>:5900`) and enter the TOTP manually, or
 verify `TWOFACTOR_CODE` in the env is the correct base32 secret from
-IBKR's Mobile Authenticator setup QR code. For reasons 5–7
-(multi-method accounts), make the method matching `TWOFACTOR_CODE` the
-*only* one on the account (Client Portal → Settings → User Settings →
-Security → Secure Login System); with one method Gateway shows no
-selector and unattended TOTP works. Switching method in the dialog
-gets the session kicked, so a two-method account always needs a human
-at login: either leave `TWOFACTOR_CODE` unset and approve the IB Key
-push, or log in over VNC. See issues #7, #20 and #37.
+IBKR's Mobile Authenticator setup QR code. For reasons 5–7, check the requested
+device name and confirm that Gateway offers it. Verify a full login
+while observing the dialog via VNC. See [2FA](../README.md#2fa) for
+device selection, settings persistence and attended login options.
 
-On reasons 5–8 the controller no longer exits (v0.11.0). It waits 300 s for a
+When the failure requires operator action, the controller waits 300 s for a
 manual login (finish it over VNC and it picks the session up and
 carries on), then enters the `HALTED` state: no further login
 attempts, JVM and VNC still up, `/health` answering 503 so Docker's
@@ -1025,10 +1013,7 @@ container back to Docker's restart policy, which re-runs the identical
 login every few minutes — a configuration failure fails the same way
 every time, so that is just a login generator pointed at IBKR's rate
 limiter. Agent-level failures (reasons 1–2) still exit, because a
-restart can genuinely clear those. For reason 8 (passkey), unattended login isn't
-possible on that account: if it still offers Mobile Authenticator,
-make that the login method (same Secure Login System panel); otherwise
-log in attended via VNC. See issue #22.
+restart can genuinely clear those.
 
 For the optional Passkey selector, check that both
 `PASSKEY_AUTHENTICATE=yes` and `TWOFA_DEVICE=Passkey` are set and

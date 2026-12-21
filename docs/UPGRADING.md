@@ -148,6 +148,12 @@ combined with `TWOFA_DEVICE=Passkey` stops automation at the selector.
 If Gateway goes straight to the Passkey prompt, keep your existing
 [Passkey configuration](../README.md#2fa).
 
+For TOTP accounts the controller now checks for the English device
+selector during the lockout wait and can select the configured device
+sooner. No new setting is required. If the selector changes before
+confirmation or the code prompt disappears, the controller stops that
+attempt. Verify a full login before relying on unattended operation.
+
 ### v0.20.2
 
 If you followed the earlier bootstrap example and mounted a volume at

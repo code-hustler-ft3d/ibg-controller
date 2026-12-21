@@ -14,6 +14,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
   authenticator completes WebAuthn. Thanks to @dallasanta for the
   report and proposed flow in #117.
 
+### Changed
+
+- Handle a visible 2FA device selector during the initial lockout check
+  for TOTP and opted-in Passkey logins. Waiting the full 25 seconds
+  can leave too little time to confirm a device (#7, #37, #117).
+  Recheck the selector before pressing OK. A current lockout still
+  takes priority.
+
 ## [0.20.2] - 2026-12-15
 
 ### Changed

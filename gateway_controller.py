@@ -1978,7 +1978,7 @@ def _passkey_prompt_present(window_dump):
     return "use your passkey device" in " ".join((window_dump or "").casefold().split())
 
 
-_PASSKEY_SELECTOR_TITLE = "Second Factor Authentication"
+_TWOFA_SELECTOR_TITLE = "Second Factor Authentication"
 
 
 def _passkey_device_configured():
@@ -1991,14 +1991,14 @@ def _passkey_selector_requested():
     return _PASSKEY_AUTHENTICATE and not TOTP_SECRET and _passkey_device_configured()
 
 
-def _passkey_selector_visible(dump):
+def _twofa_selector_visible(dump):
     """Require one visible modal selector before a title-scoped action."""
     lines = (dump or "").splitlines()
     if not lines or lines[0] != "OK" or lines[-1] != "END":
         return False
     headers = [line for line in lines if line.startswith("=== window=")]
     if (len(headers) != 1 or not headers[0].startswith(
-            f"=== window={_PASSKEY_SELECTOR_TITLE} type=")
+            f"=== window={_TWOFA_SELECTOR_TITLE} type=")
             or not headers[0].endswith(" modal=true ===")):
         return False
     return (any('text="Select second factor device"' in line and
@@ -2008,7 +2008,7 @@ def _passkey_selector_visible(dump):
 
 def _select_passkey(deadline):
     """Select once, then wait through a dialog gap for the actual prompt."""
-    title = _PASSKEY_SELECTOR_TITLE
+    title = _TWOFA_SELECTOR_TITLE
     if not agent_jlist_select(title, "Passkey"):
         log.error('ALERT_2FA_FAILED mode=%s reason="JLIST_SELECT on 2FA device selector failed"',
                   TRADING_MODE)
@@ -2018,7 +2018,7 @@ def _select_passkey(deadline):
     # Check the rendered label too. An internal model ID can differ from it.
     selected = _last_jlist_response.removeprefix("OK selected=").strip()
     if (selected.casefold() != "passkey" or
-            not _passkey_selector_visible(agent_window(title)) or
+            not _twofa_selector_visible(agent_window(title)) or
             time.monotonic() >= deadline):
         log.error("Passkey selector changed before confirmation. Refusing OK.")
         return False
@@ -2053,7 +2053,7 @@ def _handle_passkey_dialog(title, deadline):
             return _fail_2fa_needs_operator()
         if not _PASSKEY_AUTHENTICATE:
             return None
-        if title != _PASSKEY_SELECTOR_TITLE or not _passkey_selector_visible(dump):
+        if title != _TWOFA_SELECTOR_TITLE or not _twofa_selector_visible(dump):
             log.error('ALERT_2FA_FAILED mode=%s reason="Ambiguous or inactive Passkey selector"',
                       TRADING_MODE)
             return _fail_2fa_needs_operator()
@@ -2454,7 +2454,13 @@ def handle_2fa(app):
                 # IBC's handler finds it via findTextArea. Use the full
                 # component-tree dump instead (covers JLabel,
                 # JTextComponent incl. JTextArea, and AbstractButton).
-                if _twofa_selector_present(agent_window(TWOFA_WINDOW_SUBSTR)):
+                dump = agent_window(TWOFA_WINDOW_SUBSTR)
+                selected_device = _twofa_selector_present(dump)
+                if selected_device:
+                    if not _twofa_selector_visible(dump):
+                        log.error('ALERT_2FA_FAILED mode=%s reason="Ambiguous or inactive 2FA selector"',
+                                  TRADING_MODE)
+                        return False
                     log.info("2FA dialog shows device selector — selecting "
                              f"{twofa_device!r} before TOTP entry")
                     if not agent_jlist_select(TWOFA_WINDOW_SUBSTR, twofa_device):
@@ -2469,6 +2475,10 @@ def handle_2fa(app):
                             return _fail_2fa_needs_operator()
                         # No reply, or the window was gone — a restart
                         # may clear it.
+                        return False
+                    if not _twofa_selector_visible(agent_window(TWOFA_WINDOW_SUBSTR)):
+                        log.error('ALERT_2FA_FAILED mode=%s reason="2FA selector changed before OK"',
+                                  TRADING_MODE)
                         return False
                     if not agent_click_in_window(TWOFA_WINDOW_SUBSTR, "OK"):
                         log.error("CLICK_IN_WIN OK on 2FA device selector failed")
@@ -2493,73 +2503,38 @@ def handle_2fa(app):
                         time.sleep(1.0)
                         titles = [t for _, t, _ in agent_windows()]
                         if titles != last_poll_windows:
-                            log.info(f"Post-select windows: {titles}")
+                            log.info(_redact_logs(f"Post-select windows: {titles}"))
                             last_poll_windows = titles
                         switch_prompt = _twofa_requested_method(
                             agent_labels(), window_substr=TWOFA_WINDOW_SUBSTR)
                         if switch_prompt:
                             break
                     if not switch_prompt:
-                        # Issue #20: on current Gateway (observed on
-                        # 10.45.1c) the in-dialog switch is rejected
-                        # server-side — the first method's challenge is
-                        # already in flight when the selector opens, and
-                        # switching invalidates the session ("Re-login
-                        # is required"). Fail with a dedicated reason
-                        # rather than falling through to a misleading
-                        # SETTEXT failure.
-                        #
-                        # Issue #37 (10.45.1j) shows the mechanism in
-                        # launcher.log: selecting another method makes
-                        # Gateway open a SECOND auth session ("Attempt
-                        # 2: Authenticating"), and IBKR kicks the first
-                        # one — "COMPETE: session kicked out" followed
-                        # by "Disconnect all farms due to competing
-                        # session". Hence the modal the operator sees.
-                        # Report what is actually on screen rather than
-                        # assuming the cause: the poll loop above already
-                        # collected the window titles, and the kicked
-                        # session announces itself with a "Re-login is
-                        # required" modal (#37). Without it, the switch
-                        # may simply not have produced a prompt yet.
+                        # #20 and #37 saw a disconnect after selection.
+                        # #117 suggests timing may matter. Report only the
+                        # observed dialog and keep the stable alert reason.
                         kicked = any("re-login" in (t or "").lower()
                                      for t in (last_poll_windows or []))
                         if kicked:
                             log.error(
                                 "No 2FA code-entry prompt appeared within "
                                 "15s of device selection, and Gateway is "
-                                "showing 'Re-login is required': the "
-                                "pre-selected method's challenge is already "
-                                "in flight when the selector opens, so "
-                                "switching starts a second auth session and "
-                                "IBKR kicks the first one (launcher.log: "
-                                "'COMPETE: session kicked out'). Issues "
-                                "#20, #37.")
+                                "showing 'Re-login is required'. Check "
+                                "launcher.log for Timeout! and COMPETE "
+                                "around the next login attempt (#37).")
                         else:
-                            log.error(
+                            log.error(_redact_logs(
                                 "No 2FA code-entry prompt appeared within "
                                 "15s of device selection. Windows on "
-                                f"screen: {last_poll_windows}. On the "
-                                "accounts seen so far this means IBKR "
-                                "rejected the mid-login method switch; "
-                                "Gateway's launcher.log shows it as "
-                                "'COMPETE: session kicked out'. Issues "
-                                "#20, #37.")
+                                f"screen: {last_poll_windows}."))
                         log.error(
                             f"ALERT_2FA_FAILED mode={TRADING_MODE} "
                             "reason=\"2FA device switch produced no "
                             "code-entry dialog\"")
                         log.error(
-                            f"Remediation: make {twofa_device!r} the ONLY "
-                            "2FA method on the account (Client Portal → "
-                            "Settings → User Settings → Security → Secure "
-                            "Login System). With one method Gateway shows "
-                            "no selector, and the code is typed "
-                            "automatically. Until then this account needs "
-                            "a human: leave TWOFACTOR_CODE unset and "
-                            "approve the IB Key push on your phone, or "
-                            "finish the login over VNC. See "
-                            "docs/UPGRADING.md (issues #7, #20, #37).")
+                            f"Check that {twofa_device!r} is available "
+                            "and verify the login via VNC before retrying "
+                            "unattended. See README.md (2FA).")
                         if kicked:
                             return _fail_2fa_needs_operator()
                         # No "Re-login is required" modal: the code prompt
@@ -2589,6 +2564,12 @@ def handle_2fa(app):
                     if prompt:
                         break
                     time.sleep(0.5)
+                if selected_device and not prompt:
+                    # The code prompt disappeared after selection. Never
+                    # type into a selector that might have reopened.
+                    log.error('ALERT_2FA_FAILED mode=%s reason="2FA device switch produced no code-entry dialog"',
+                              TRADING_MODE)
+                    return False
                 if _twofa_method_mismatch(prompt, twofa_device):
                     log.error(
                         f"2FA dialog is requesting a different method than "
@@ -3821,11 +3802,12 @@ _CCP_STREAK_ALERT_PERSISTENT = 3
 _last_auth_success_ts = None
 
 
-def _detect_ccp_lockout(timeout=25):
+def _detect_ccp_lockout(timeout=25, *, before_2fa=False):
     """Poll launcher.log for CCP auth timeout within `timeout` seconds
     of the Log In click. Returns True if CCP lockout is detected (auth
-    was silently rejected), False if auth appears to have proceeded
-    normally (NS_AUTH_START appeared, or no timeout within the window).
+    was silently rejected). Before 2FA a visible device selector can
+    end the wait early. Keep the full window for post-failure diagnosis.
+    NS_AUTH_START alone could belong to a previous login attempt.
 
     Gateway's auth protocol:
       1. Click Log In → Gateway sends auth request
@@ -3836,6 +3818,8 @@ def _detect_ccp_lockout(timeout=25):
     for up to `timeout` seconds. If we see 'AuthTimeoutMonitor-CCP:
     Timeout!' without a preceding 'NS_AUTH_START', auth was rejected.
     """
+    watch_selector = before_2fa and (
+        _passkey_selector_requested() or (TOTP_SECRET and not _passkey_device_configured()))
     launcher_log = os.path.join(JTS_CONFIG_DIR, "launcher.log")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -3889,12 +3873,15 @@ def _detect_ccp_lockout(timeout=25):
                     "slot; IBKR Client Portal (web) does NOT kick the "
                     "slot\"")
             return True
-        # A selector can expire before this wait ends (#117). Only yield to
-        # the live selector, never to a previous attempt's NS_AUTH_START.
-        if (_passkey_selector_requested() and
-                _passkey_selector_visible(agent_window(_PASSKEY_SELECTOR_TITLE))):
-            log.info("Passkey device selector visible during CCP wait")
-            return False
+        # A late confirmation can be followed immediately by a timeout
+        # (#7, #117). Inspect the same window scope as the TOTP handler.
+        # A slow agent must not block the next launcher.log check for
+        # the normal 10s WINDOW timeout. Only handle_2fa takes action.
+        if watch_selector:
+            dump = _agent_multiline("WINDOW Second Factor", timeout=0.5)
+            if _twofa_selector_visible(dump):
+                log.info("2FA device selector visible during CCP wait")
+                return False
         time.sleep(1)
     return False
 
@@ -6587,7 +6574,7 @@ def main():
     # ReloginAfterSecondFactorAuthenticationTimeout pattern stays
     # entirely within one JVM (same rationale). See v0.4.0 CHANGELOG.
     ccp_retry = 0
-    while _detect_ccp_lockout(timeout=25):
+    while _detect_ccp_lockout(timeout=25, before_2fa=True):
         _apply_ccp_backoff()
         ccp_retry += 1
         if ccp_retry > _INPLACE_RELOGIN_MAX_ATTEMPTS:
@@ -7254,7 +7241,7 @@ def _relaunch_and_login_in_place():
     # IBKR's CCP limiter armed (each new JVM = new auth handshake).
     # Stay in this JVM and re-click Log In instead. See v0.4.0 CHANGELOG.
     ccp_retry = 0
-    while _detect_ccp_lockout(timeout=25):
+    while _detect_ccp_lockout(timeout=25, before_2fa=True):
         _apply_ccp_backoff()
         ccp_retry += 1
         if ccp_retry > _INPLACE_RELOGIN_MAX_ATTEMPTS:
@@ -7655,7 +7642,7 @@ def _redrive_login(app):
         return False
 
     # Check for CCP lockout before burning 120s+ on 2FA/API waits
-    if _detect_ccp_lockout(timeout=25):
+    if _detect_ccp_lockout(timeout=25, before_2fa=True):
         _apply_ccp_backoff()
         log.info("Re-auth: CCP lockout detected — backing off. "
                  "Monitor loop will retry on next heartbeat cycle.")

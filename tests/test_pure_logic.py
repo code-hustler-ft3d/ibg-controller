@@ -2351,6 +2351,7 @@ class TestTwofaSelectorPresent(unittest.TestCase):
     # ground truth; harness-verified 2026-08-14).
 
     SELECTOR_DUMP = (
+        "OK\n"
         "=== window=Second Factor Authentication type=JDialog modal=true ===\n"
         "JDialog accName=\"Second Factor Authentication\"\n"
         "  JRootPane\n"
@@ -2363,6 +2364,7 @@ class TestTwofaSelectorPresent(unittest.TestCase):
         "        JButton text=\"OK\"\n"
         "        JButton text=\"Cancel\"\n"
         "        JButton text=\"Help\"\n"
+        "END\n"
     )
 
     LINK_DUMP = (
@@ -4482,9 +4484,9 @@ class TestHandle2faWithPasskeyHandler(unittest.TestCase):
         self.assertGreaterEqual(c["consulted"], 1, "handler runs in the IB Key loop too")
 
 
-class TestPasskeySelector(unittest.TestCase):
+class TestTwofaSelectorTiming(unittest.TestCase):
     title = "Second Factor Authentication"
-    selector = "OK\n" + TestTwofaSelectorPresent.SELECTOR_DUMP + "END\n"
+    selector = TestTwofaSelectorPresent.SELECTOR_DUMP
 
     def setUp(self):
         self.now = 0
@@ -4503,12 +4505,15 @@ class TestPasskeySelector(unittest.TestCase):
         clock = MagicMock()
         clock.monotonic.side_effect = lambda: self.now
         clock.sleep.side_effect = self.advance
+        clock.time.side_effect = lambda: 1700000000 + self.now
         patches = patch.multiple(
             gc, time=clock, JTS_CONFIG_DIR=tmp.name, _PASSKEY_AUTHENTICATE=True,
+            _last_auth_success_ts=None, _ccp_backoff_seconds=0.0,
+            _existing_session_closed_after_continue=False,
             TOTP_SECRET="", _ccp_lockout_streak=0, _twofa_needs_operator=False,
             _last_jlist_response="", agent_windows=lambda: self.windows,
             agent_window=lambda title: self.dump, is_api_port_open=lambda port: False,
-            _agent_request=self.request)
+            _agent_multiline=lambda *a, **kw: self.dump, _agent_request=self.request)
         patches.start()
         self.addCleanup(patches.stop)
 
@@ -4526,7 +4531,7 @@ class TestPasskeySelector(unittest.TestCase):
         return "OK"
 
     def test_live_selector_shortens_wait_then_survives_gap(self):
-        self.assertFalse(gc._detect_ccp_lockout())
+        self.assertFalse(gc._detect_ccp_lockout(before_2fa=True))
         self.assertEqual(self.now, 0)
         self.prompt_at = 3
         self.assertTrue(gc.handle_2fa(None))
@@ -4544,27 +4549,28 @@ class TestPasskeySelector(unittest.TestCase):
                 with open(self.logfile, "a") as f:
                     f.write("Authenticating\nAuthTimeoutMonitor-CCP: Timeout!\n")
         gc.time.sleep.side_effect = tick
-        self.assertTrue(gc._detect_ccp_lockout())
+        self.assertTrue(gc._detect_ccp_lockout(before_2fa=True))
         self.assertEqual(gc._ccp_lockout_streak, 1)
         self.assertEqual(self.now, 2)
 
     def test_timeout_wins_even_with_a_selector(self):
         with open(self.logfile, "w") as f:
             f.write("Authenticating\nAuthTimeoutMonitor-CCP: Timeout!\n")
-        self.assertTrue(gc._detect_ccp_lockout())
+        self.assertTrue(gc._detect_ccp_lockout(before_2fa=True))
         self.assertFalse(self.requests)
 
-    def test_existing_configurations_do_not_probe_or_select(self):
+    def test_no_selector_permission_does_not_probe_or_select(self):
         for gate, secret, device in [(False, "", "Passkey"), (True, "", ""),
-                                     (True, "", "IB Key"), (True, _RFC_SEED, "Mobile Authenticator app")]:
+                                     (True, "", "IB Key"), (True, _RFC_SEED, "Passkey")]:
             with self.subTest(gate=gate, device=device), \
                  patch.object(gc, "_PASSKEY_AUTHENTICATE", gate), \
                  patch.object(gc, "TOTP_SECRET", secret), \
                  patch.dict(os.environ, TWOFA_DEVICE=device):
-                with patch.object(gc, "agent_window") as probe:
-                    self.assertFalse(gc._detect_ccp_lockout(timeout=2))
+                with patch.object(gc, "_agent_multiline") as probe:
+                    self.assertFalse(gc._detect_ccp_lockout(timeout=2, before_2fa=True))
                     probe.assert_not_called()
-                self.assertIsNone(gc._handle_passkey_dialog(self.title, 10))
+                if not secret:
+                    self.assertIsNone(gc._handle_passkey_dialog(self.title, 10))
                 self.assertFalse(self.requests)
 
     def test_conflicting_totp_does_not_select_or_type(self):
@@ -4605,6 +4611,82 @@ class TestPasskeySelector(unittest.TestCase):
         with patch.object(gc, "agent_window", side_effect=[self.selector, _TOTP_DIALOG]):
             self.assertFalse(gc.handle_2fa(None))
         self.assertEqual(self.requests, [f"JLIST_SELECT {self.title}|Passkey"])
+
+
+
+    def configure_totp(self):
+        os.environ.pop("TWOFA_DEVICE", None)
+        gc._PASSKEY_AUTHENTICATE = False
+        gc.TOTP_SECRET = _RFC_SEED
+        self.selected = "OK selected=Mobile Authenticator app"
+
+    def test_early_totp_selection_and_code_only_after_prompt(self):
+        self.configure_totp()
+        with open(self.logfile, "w") as f:
+            f.write("AuthTimeoutMonitor-CCP: Timeout!\nAuthTimeoutMonitor-CCP: activate\n")
+        def probe(command, timeout):
+            self.assertEqual(command, "WINDOW Second Factor")
+            self.assertLessEqual(timeout, 1)
+            return self.selector if self.now >= 2 else "OK\nEND"
+        with patch.object(gc, "_agent_multiline", side_effect=probe):
+            self.assertFalse(gc._detect_ccp_lockout(before_2fa=True))
+        self.assertEqual(self.now, 2)
+        self.assertFalse(self.requests)
+        self.assertTrue(gc.handle_post_login_dialogs(None))
+        self.after_ok = _TOTP_DIALOG
+        with patch.object(gc, "agent_labels", side_effect=[
+                [], [], [(self.title, "Enter Mobile Authenticator app code")],
+                [(self.title, "Enter Mobile Authenticator app code")]]), \
+             patch.object(gc, "generate_totp", return_value="123456"), \
+             patch.object(gc, "agent_settext_in_window", return_value=True) as enter:
+            self.assertTrue(gc.handle_2fa(None))
+            enter.assert_called_once_with("Second Factor", "123456")
+        self.assertLess(self.now, 10)
+        self.assertEqual(self.requests, [
+            "JLIST_SELECT Second Factor|Mobile Authenticator app",
+            "CLICK_IN_WIN Second Factor|OK", "CLICK_IN_WIN Second Factor|OK"])
+
+    def test_totp_never_confirms_a_changed_selector(self):
+        self.configure_totp()
+        with patch.object(gc, "agent_window", side_effect=[
+                self.selector, self.selector, _TOTP_DIALOG]):
+            self.assertFalse(gc.handle_2fa(None))
+        self.assertEqual(self.requests, ["JLIST_SELECT Second Factor|Mobile Authenticator app"])
+
+    def test_totp_does_not_type_when_code_prompt_disappears(self):
+        self.configure_totp()
+        with patch.object(gc, "agent_labels", side_effect=[
+                [(self.title, "Enter Mobile Authenticator app code")], [], [], []]), \
+             patch.object(gc, "generate_totp") as generate:
+            self.assertFalse(gc.handle_2fa(None))
+            generate.assert_not_called()
+
+    def test_no_early_return_for_other_dialogs_or_agent_errors(self):
+        self.configure_totp()
+        for self.dump in ("", "OK\nEND", _TOTP_DIALOG, _PASSKEY_DIALOG, self.selector * 2,
+                          self.selector.replace("modal=true", "modal=false"), self.selector[:-5]):
+            self.now = 0
+            with self.subTest(dump=self.dump):
+                self.assertFalse(gc._detect_ccp_lockout(timeout=3, before_2fa=True))
+                self.assertEqual(self.now, 3)
+                self.assertFalse(self.requests)
+
+    def test_post_failure_poll_ignores_visible_selector(self):
+        self.configure_totp()
+        with patch.object(gc, "_agent_multiline") as probe:
+            self.assertFalse(gc._detect_ccp_lockout(timeout=3))
+            self.assertEqual(self.now, 3)
+            probe.assert_not_called()
+
+    def test_current_lockout_takes_priority_over_totp_selector(self):
+        self.configure_totp()
+        with open(self.logfile, "w") as f:
+            f.write("Authenticating\nNS_AUTH_START\nAuthTimeoutMonitor-CCP: activate\n"
+                    "Authenticating\nAuthTimeoutMonitor-CCP: Timeout!\n")
+        with patch.object(gc, "_agent_multiline") as probe:
+            self.assertTrue(gc._detect_ccp_lockout(before_2fa=True))
+            probe.assert_not_called()
+        self.assertEqual(gc._ccp_lockout_streak, 1)
 
 
 class TestPasskeyGateEnvParsing(unittest.TestCase):
