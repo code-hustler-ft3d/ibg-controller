@@ -4,6 +4,16 @@ All notable changes to `ibg-controller` are documented here. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Opt-in selection of Passkey on the 2FA device list for accounts with
+  both IB Key and Passkey. Set `TWOFA_DEVICE=Passkey` and
+  `PASSKEY_AUTHENTICATE=yes` with `TWOFACTOR_CODE` unset. An external
+  authenticator completes WebAuthn. Thanks to @dallasanta for the
+  report and proposed flow in #117.
+
 ## [0.20.2] - 2026-12-15
 
 ### Changed

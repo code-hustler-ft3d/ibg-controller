@@ -52,7 +52,7 @@ review). The tool's `--help` output lists every key it knows about.
 
 | IBC key | controller env | Notes |
 |---|---|---|
-| `TwoFactorDevice` / `SecondFactorDevice` | `TWOFA_DEVICE` | v0.7.0+: honored on multi-method accounts — the controller checks Gateway's 2FA prompt / device selector against it and fails loudly on a mismatch instead of typing the code into the wrong method. Defaults to `Mobile Authenticator app` when `TWOFACTOR_CODE` is set; single-method accounts can ignore it. |
+| `TwoFactorDevice` / `SecondFactorDevice` | `TWOFA_DEVICE` | v0.7.0+: honored on multi-method accounts — the controller checks Gateway's 2FA prompt / device selector against it and fails loudly on a mismatch instead of typing the code into the wrong method. Defaults to `Mobile Authenticator app` when `TWOFACTOR_CODE` is set; single-method accounts can ignore it. To select Passkey, also set `PASSKEY_AUTHENTICATE=yes` and leave `TWOFACTOR_CODE` unset. See [2FA](../README.md#2fa). |
 | `SecondFactorAuthenticationExitInterval` | `TWOFA_EXIT_INTERVAL` | Same value (seconds). |
 | `ExitAfterSecondFactorAuthenticationTimeout` | `TWOFA_TIMEOUT_ACTION` | `yes` → `exit`, `no` → `none`. ibg-controller also supports `restart` (in-place relogin). |
 | `ReloginAfterSecondFactorAuthenticationTimeout` | `RELOGIN_AFTER_TWOFA_TIMEOUT` | Same yes/no. |
