@@ -139,7 +139,7 @@ Only versions that need operator attention are listed. If a version
 isn't listed, it contained only additive changes that don't require
 anything from you.
 
-### Unreleased
+### v0.20.3
 
 If Gateway offers both IB Key and Passkey, the controller can select
 Passkey before pressing Authenticate. Set `TWOFA_DEVICE=Passkey` and
